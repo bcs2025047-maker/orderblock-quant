@@ -1,30 +1,95 @@
-import type { ChartSnapshot } from "../types/market";
+import type { ChartSnapshot, JournalDraft } from "../types/market";
 
 interface InspectorPanelProps {
   snapshot: ChartSnapshot | null;
+  onLogSetup?: (draft: JournalDraft) => void;
 }
 
-export function InspectorPanel({ snapshot }: InspectorPanelProps) {
+export function InspectorPanel({ snapshot, onLogSetup }: InspectorPanelProps) {
   const xray = snapshot?.xray;
+
+  const handleQuickLog = () => {
+    if (!snapshot || !xray || !onLogSetup) return;
+    const isShort =
+      xray.regime === "BEARISH" ||
+      (xray.regime === "CHOPPY" && xray.structure_bias === "BEARISH");
+    const direction: "LONG" | "SHORT" = isShort ? "SHORT" : "LONG";
+    const entry = Number(xray.ltp.toFixed(2));
+    const unitRisk = Math.max(xray.atr > 0 ? xray.atr : entry * 0.005, 0.5);
+    const stop = Number(
+      (direction === "LONG" ? entry - unitRisk : entry + unitRisk).toFixed(2)
+    );
+    const target = Number(
+      (
+        direction === "LONG" ? entry + unitRisk * 2 : entry - unitRisk * 2
+      ).toFixed(2)
+    );
+
+    const tags: string[] = [];
+    if (snapshot.order_blocks_5m.length > 0) tags.push("OB");
+    if (xray.mtf_confluence) tags.push("MTF");
+    if (snapshot.order_blocks_5m.some((ob) => ob.has_fvg)) tags.push("FVG");
+    if (xray.latest_sweep) tags.push("TRAP");
+    if (
+      (direction === "LONG" && xray.vwap_dist_atr > 0) ||
+      (direction === "SHORT" && xray.vwap_dist_atr < 0)
+    ) {
+      tags.push("VWAP");
+    }
+
+    onLogSetup({
+      symbol: snapshot.symbol,
+      direction,
+      entry_price: entry,
+      stop_price: stop,
+      target_price: target,
+      regime: xray.regime,
+      setup_tags: tags,
+      notes: `Score ${xray.score.toFixed(1)} | CHOP ${xray.chop.toFixed(1)} | ADX ${xray.adx.toFixed(1)} | RVOL ${xray.rvol.toFixed(2)}x`,
+    });
+  };
 
   return (
     <aside className="w-80 shrink-0 border-l border-slate-800 bg-[#0b101b] flex flex-col h-full overflow-y-auto">
       {/* Quant Metrics Grid */}
       <div className="p-3 border-b border-slate-800">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
-          Microstructure Telemetry
-        </h3>
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Microstructure Telemetry
+          </h3>
+          {xray && onLogSetup && (
+            <button
+              onClick={handleQuickLog}
+              className="px-2 py-0.5 text-[10px] font-mono font-semibold rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 transition"
+            >
+              LOG SETUP
+            </button>
+          )}
+        </div>
         {xray ? (
           <div className="grid grid-cols-2 gap-2 font-mono tabular-nums text-xs">
-            <MetricCard label="VWAP Dist" value={`${xray.vwap_dist_atr >= 0 ? "+" : ""}${xray.vwap_dist_atr.toFixed(2)} ATR`} />
-            <MetricCard label="CHOP (14)" value={xray.chop.toFixed(1)} highlight={xray.chop > 61.8 ? "amber" : undefined} />
-            <MetricCard label="ADX (14)" value={xray.adx.toFixed(1)} highlight={xray.adx < 18 ? "amber" : undefined} />
+            <MetricCard
+              label="VWAP Dist"
+              value={`${xray.vwap_dist_atr >= 0 ? "+" : ""}${xray.vwap_dist_atr.toFixed(2)} ATR`}
+            />
+            <MetricCard
+              label="CHOP (14)"
+              value={xray.chop.toFixed(1)}
+              highlight={xray.chop > 61.8 ? "amber" : undefined}
+            />
+            <MetricCard
+              label="ADX (14)"
+              value={xray.adx.toFixed(1)}
+              highlight={xray.adx < 18 ? "amber" : undefined}
+            />
             <MetricCard label="RVOL (20)" value={`${xray.rvol.toFixed(2)}x`} />
             <MetricCard label="ATR (14)" value={xray.atr.toFixed(2)} />
             <MetricCard label="5m Bias" value={xray.structure_bias} />
           </div>
         ) : (
-          <div className="text-xs font-mono text-slate-500">Waiting for snapshot...</div>
+          <div className="text-xs font-mono text-slate-500">
+            Waiting for snapshot...
+          </div>
         )}
       </div>
 
@@ -41,7 +106,9 @@ export function InspectorPanel({ snapshot }: InspectorPanelProps) {
 
         <div className="space-y-2">
           {!snapshot || snapshot.order_blocks_5m.length === 0 ? (
-            <div className="text-xs font-mono text-slate-500">No active 5m OBs.</div>
+            <div className="text-xs font-mono text-slate-500">
+              No active 5m OBs.
+            </div>
           ) : (
             [...snapshot.order_blocks_5m].reverse().map((ob) => {
               const isBull = ob.direction === "BULLISH";
@@ -61,12 +128,14 @@ export function InspectorPanel({ snapshot }: InspectorPanelProps) {
                           : "text-rose-400 font-semibold"
                       }
                     >
-                      {ob.direction} • {ob.status}
+                      {ob.direction} | {ob.status}
                     </span>
-                    <span className="text-slate-400">RVOL {ob.impulse_rvol}x</span>
+                    <span className="text-slate-400">
+                      RVOL {ob.impulse_rvol}x
+                    </span>
                   </div>
                   <div className="text-slate-200 tabular-nums mt-1">
-                    {ob.zone_low.toFixed(2)} — {ob.zone_high.toFixed(2)}
+                    {ob.zone_low.toFixed(2)} - {ob.zone_high.toFixed(2)}
                   </div>
                   <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                     {ob.has_fvg && (
@@ -124,8 +193,8 @@ export function InspectorPanel({ snapshot }: InspectorPanelProps) {
                   {s.direction} ({s.pool_kind})
                 </div>
                 <div className="text-slate-300 tabular-nums mt-0.5">
-                  Level {s.level_price.toFixed(2)} | Wick {s.wick_extreme.toFixed(2)} | Close{" "}
-                  {s.close_price.toFixed(2)}
+                  Level {s.level_price.toFixed(2)} | Wick{" "}
+                  {s.wick_extreme.toFixed(2)} | Close {s.close_price.toFixed(2)}
                 </div>
               </div>
             ))}

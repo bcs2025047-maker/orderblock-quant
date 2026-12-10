@@ -218,3 +218,91 @@ export interface BacktestResult {
   monte_carlo: MonteCarloResult;
   recent_trades: BacktestTrade[];
 }
+export interface PositionSizeResult {
+  quantity: number;
+  lots: number;
+  risk_per_unit: number;
+  max_risk_inr: number;
+  actual_risk_inr: number;
+  planned_rr: number;
+  position_value_inr: number;
+  leverage_used: number;
+}
+
+export interface JournalTrade {
+  id: number;
+  symbol: string;
+  direction: "LONG" | "SHORT";
+  status: "OPEN" | "CLOSED";
+  entry_price: number;
+  stop_price: number;
+  target_price: number;
+  exit_price: number | null;
+  quantity: number;
+  risk_amount: number;
+  planned_rr: number;
+  realized_pnl: number | null;
+  realized_r: number | null;
+  fees_inr: number;
+  regime: string;
+  setup_tags: string[];
+  notes: string;
+  opened_at: string | null;
+  closed_at: string | null;
+}
+
+export interface CreateTradePayload {
+  symbol: string;
+  direction: "LONG" | "SHORT";
+  entry_price: number;
+  stop_price: number;
+  target_price: number;
+  quantity: number;
+  fees_inr: number;
+  regime: string;
+  setup_tags: string[];
+  notes: string;
+}
+
+export interface JournalEquityPoint {
+  trade_idx: number;
+  symbol: string;
+  cum_r: number;
+  cum_pnl_inr: number;
+}
+
+export interface JournalTagStat {
+  tag: string;
+  trades: number;
+  win_rate_pct: number;
+  expectancy_r: number;
+  total_r: number;
+}
+
+export interface JournalAnalytics {
+  total_trades: number;
+  open_trades: number;
+  closed_trades: number;
+  open_risk_inr: number;
+  total_pnl_inr: number;
+  total_r: number;
+  win_rate_pct: number;
+  profit_factor: number;
+  expectancy_r: number;
+  avg_win_r: number;
+  avg_loss_r: number;
+  max_drawdown_r: number;
+  equity_curve: JournalEquityPoint[];
+  tag_attribution: JournalTagStat[];
+}
+
+export interface JournalDraft {
+  symbol: string;
+  direction: "LONG" | "SHORT";
+  entry_price: number;
+  stop_price: number;
+  target_price: number;
+  regime: string;
+  setup_tags: string[];
+  notes: string;
+}

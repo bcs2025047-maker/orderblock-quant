@@ -71,6 +71,16 @@ export function TopBar({
           >
             BACKTEST LAB
           </button>
+          <button
+            onClick={() => onTabChange("journal")}
+            className={`px-2.5 py-1 text-xs font-mono rounded transition ${
+              activeTab === "journal"
+                ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            JOURNAL
+          </button>
         </div>
 
         {activeTab === "terminal" && (

@@ -1,11 +1,18 @@
-import type { BacktestConfig, BacktestResult, FeedMode } from "../types/market";
+import type {
+  BacktestConfig,
+  BacktestResult,
+  CreateTradePayload,
+  FeedMode,
+  JournalAnalytics,
+  JournalTrade,
+  PositionSizeResult,
+} from "../types/market";
 
 export const API_BASE =
   import.meta.env.VITE_API_BASE || "http://localhost:8000";
 
 export const WS_BASE =
-  import.meta.env.VITE_WS_BASE ||
-  API_BASE.replace(/^http/, "ws");
+  import.meta.env.VITE_WS_BASE || API_BASE.replace(/^http/, "ws");
 
 export const IST_OFFSET_SEC = 19800; // UTC+5:30 for IST x-axis display
 
@@ -49,9 +56,101 @@ export async function runWalkForwardBacktest(
     body: JSON.stringify(config),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "Backtest execution failed" }));
+    const err = await res
+      .json()
+      .catch(() => ({ detail: "Backtest execution failed" }));
     throw new Error(err.detail || "Backtest execution failed");
   }
   const json = await res.json();
   return json.data as BacktestResult;
+}
+
+export async function calculatePositionSizeApi(payload: {
+  capital: number;
+  risk_pct: number;
+  entry_price: number;
+  stop_price: number;
+  target_price: number;
+  direction: "LONG" | "SHORT";
+  lot_size: number;
+}): Promise<PositionSizeResult> {
+  const res = await fetch(`${API_BASE}/api/journal/position-size`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res
+      .json()
+      .catch(() => ({ detail: "Position sizing failed" }));
+    throw new Error(err.detail || "Position sizing failed");
+  }
+  const json = await res.json();
+  return json.data as PositionSizeResult;
+}
+
+export async function fetchJournalTrades(
+  status?: "OPEN" | "CLOSED"
+): Promise<JournalTrade[]> {
+  const qs = status ? `?status=${status}` : "";
+  const res = await fetch(`${API_BASE}/api/journal/trades${qs}`);
+  if (!res.ok) throw new Error("Failed to load trades");
+  const json = await res.json();
+  return (json.data ?? []) as JournalTrade[];
+}
+
+export async function createJournalTradeApi(
+  payload: CreateTradePayload
+): Promise<JournalTrade> {
+  const res = await fetch(`${API_BASE}/api/journal/trades`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res
+      .json()
+      .catch(() => ({ detail: "Failed to create trade" }));
+    throw new Error(err.detail || "Failed to create trade");
+  }
+  const json = await res.json();
+  return json.data as JournalTrade;
+}
+
+export async function closeJournalTradeApi(
+  tradeId: number,
+  payload: { exit_price: number; fees_inr?: number; notes?: string }
+): Promise<JournalTrade> {
+  const res = await fetch(`${API_BASE}/api/journal/trades/${tradeId}/close`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res
+      .json()
+      .catch(() => ({ detail: "Failed to close trade" }));
+    throw new Error(err.detail || "Failed to close trade");
+  }
+  const json = await res.json();
+  return json.data as JournalTrade;
+}
+
+export async function deleteJournalTradeApi(tradeId: number): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/journal/trades/${tradeId}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    const err = await res
+      .json()
+      .catch(() => ({ detail: "Failed to delete trade" }));
+    throw new Error(err.detail || "Failed to delete trade");
+  }
+}
+
+export async function fetchJournalAnalytics(): Promise<JournalAnalytics> {
+  const res = await fetch(`${API_BASE}/api/journal/analytics`);
+  if (!res.ok) throw new Error("Failed to load journal analytics");
+  const json = await res.json();
+  return json.data as JournalAnalytics;
 }

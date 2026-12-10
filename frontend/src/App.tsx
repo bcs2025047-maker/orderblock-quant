@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { BacktestLab } from "./components/BacktestLab";
 import { InspectorPanel } from "./components/InspectorPanel";
+import { JournalWorkspace } from "./components/JournalWorkspace";
 import { QuantChart } from "./components/QuantChart";
 import { ScannerPanel } from "./components/ScannerPanel";
 import { TopBar } from "./components/TopBar";
@@ -9,6 +10,7 @@ import type {
   ChartLayerToggles,
   ChartSnapshot,
   FeedMode,
+  JournalDraft,
   LeaderboardData,
   StreamMeta,
   WorkspaceTab,
@@ -16,6 +18,8 @@ import type {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal");
+  const [journalDraft, setJournalDraft] = useState<JournalDraft | null>(null);
+
   const [meta, setMeta] = useState<StreamMeta | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardData | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("NSE:RELIANCE-EQ");
@@ -131,6 +135,15 @@ export default function App() {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const handleLogSetup = useCallback((draft: JournalDraft) => {
+    setJournalDraft(draft);
+    setActiveTab("journal");
+  }, []);
+
+  const handleDraftConsumed = useCallback(() => {
+    setJournalDraft(null);
+  }, []);
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[#090d16] text-slate-200 overflow-hidden">
       <TopBar
@@ -161,10 +174,18 @@ export default function App() {
             layers={layers}
             onToggleLayer={handleToggleLayer}
           />
-          <InspectorPanel snapshot={chartSnapshot} />
+          <InspectorPanel
+            snapshot={chartSnapshot}
+            onLogSetup={handleLogSetup}
+          />
         </main>
-      ) : (
+      ) : activeTab === "backtest" ? (
         <BacktestLab />
+      ) : (
+        <JournalWorkspace
+          draft={journalDraft}
+          onDraftConsumed={handleDraftConsumed}
+        />
       )}
     </div>
   );
