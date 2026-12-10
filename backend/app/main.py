@@ -1,21 +1,22 @@
-from contextlib import asynccontextmanager
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from sqlalchemy.orm import Session
 
-from app.journal.database import SessionLocal, init_db
-from app.journal import service as journal_service
 import asyncio
-from app.backtest.simulator import BacktestConfig, run_walk_forward_backtest
+from contextlib import asynccontextmanager
 import os
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from app.backtest.simulator import BacktestConfig, run_walk_forward_backtest
+from app.journal import service as journal_service
+from app.journal.database import SessionLocal, init_db
 from app.services.stream_manager import StreamManager
 
 manager = StreamManager()
+
+
 def get_db():
     db = SessionLocal()
     try:
@@ -26,7 +27,6 @@ def get_db():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-
     init_db()
     default_mode = os.getenv("DEFAULT_FEED_MODE", "replay")
     if default_mode not in ("replay", "live"):
@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="OrderBlock Quant Terminal API",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
@@ -63,6 +63,7 @@ class ModeSwitchRequest(BaseModel):
     session_date: str | None = None
     speed: float = Field(default=30.0, ge=0.0, le=500.0)
 
+
 class BacktestRequest(BaseModel):
     symbols: list[str] | None = None
     equities_only: bool = True
@@ -83,6 +84,35 @@ class BacktestRequest(BaseModel):
     risk_per_trade_pct: float = Field(default=1.0, ge=0.25, le=5.0)
     initial_capital: float = Field(default=100000.0, ge=10000.0, le=10000000.0)
     monte_carlo_runs: int = Field(default=1000, ge=100, le=5000)
+
+
+class PositionSizeRequest(BaseModel):
+    capital: float = Field(gt=0)
+    risk_pct: float = Field(default=1.0, gt=0, le=10.0)
+    entry_price: float = Field(gt=0)
+    stop_price: float = Field(gt=0)
+    target_price: float = Field(gt=0)
+    direction: Literal["LONG", "SHORT"]
+    lot_size: int = Field(default=1, ge=1)
+
+
+class CreateTradeRequest(BaseModel):
+    symbol: str
+    direction: Literal["LONG", "SHORT"]
+    entry_price: float = Field(gt=0)
+    stop_price: float = Field(gt=0)
+    target_price: float = Field(gt=0)
+    quantity: int = Field(gt=0)
+    fees_inr: float = Field(default=0.0, ge=0.0)
+    regime: str = "TRENDING"
+    setup_tags: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class CloseTradeRequest(BaseModel):
+    exit_price: float = Field(gt=0)
+    fees_inr: float | None = Field(default=None, ge=0.0)
+    notes: str | None = None
 
 
 @app.get("/api/health")
@@ -135,34 +165,15 @@ async def switch_mode(req: ModeSwitchRequest) -> dict:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+
 @app.post("/api/backtest/run")
-class PositionSizeRequest(BaseModel):
-    capital: float = Field(gt=0)
-    risk_pct: float = Field(default=1.0, gt=0, le=10.0)
-    entry_price: float = Field(gt=0)
-    stop_price: float = Field(gt=0)
-    target_price: float = Field(gt=0)
-    direction: Literal["LONG", "SHORT"]
-    lot_size: int = Field(default=1, ge=1)
-
-
-class CreateTradeRequest(BaseModel):
-    symbol: str
-    direction: Literal["LONG", "SHORT"]
-    entry_price: float = Field(gt=0)
-    stop_price: float = Field(gt=0)
-    target_price: float = Field(gt=0)
-    quantity: int = Field(gt=0)
-    fees_inr: float = Field(default=0.0, ge=0.0)
-    regime: str = "TRENDING"
-    setup_tags: list[str] = Field(default_factory=list)
-    notes: str = ""
-
-
-class CloseTradeRequest(BaseModel):
-    exit_price: float = Field(gt=0)
-    fees_inr: float | None = Field(default=None, ge=0.0)
-    notes: str | None = None
+async def run_backtest(req: BacktestRequest) -> dict:
+    try:
+        cfg = BacktestConfig(**req.model_dump())
+        result = await asyncio.to_thread(run_walk_forward_backtest, cfg)
+        return {"ok": True, "data": result}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/journal/position-size")
@@ -211,13 +222,7 @@ def delete_journal_trade(trade_id: int, db: Session = Depends(get_db)) -> dict:
 @app.get("/api/journal/analytics")
 def get_journal_analytics(db: Session = Depends(get_db)) -> dict:
     return {"ok": True, "data": journal_service.compute_journal_analytics(db)}
-async def run_backtest(req: BacktestRequest) -> dict:
-    try:
-        cfg = BacktestConfig(**req.model_dump())
-        result = await asyncio.to_thread(run_walk_forward_backtest, cfg)
-        return {"ok": True, "data": result}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 
 @app.websocket("/ws/scanner")
 async def ws_scanner(websocket: WebSocket) -> None:
