@@ -16,13 +16,15 @@ class BacktestConfig:
     equities_only: bool = True
     train_ratio: float = 0.70
     risk_reward: float = 2.0
-    sl_atr_buffer: float = 0.25
+    sl_atr_buffer: float = 0.75
     require_mtf: bool = True
     require_fvg: bool = False
+    require_vwap: bool = True
+    min_impulse_rvol: float = 1.5
     use_chop_filter: bool = True
     chop_max: float = 61.8
     adx_min: float = 18.0
-    slippage_bps: float = 5.0       # Per side (5 bps each way = 10 bps round-trip incl. STT/fees)
+    slippage_bps: float = 2.5       # Per side (5 bps round-trip for liquid NSE F&O MIS)
     risk_per_trade_pct: float = 1.0
     initial_capital: float = 100000.0
     monte_carlo_runs: int = 1000
@@ -30,15 +32,22 @@ class BacktestConfig:
 
 @njit
 def _compute_indicator_series(
-    high: np.ndarray, low: np.ndarray, close: np.ndarray, period: int = 14
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Single-pass O(N) ATR, Choppiness Index, and Wilder ADX series."""
+    ts: np.ndarray,
+    high: np.ndarray,
+    low: np.ndarray,
+    close: np.ndarray,
+    vol: np.ndarray,
+    period: int = 14,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Single-pass O(N) ATR, Choppiness Index, Wilder ADX, Session VWAP, and RVOL."""
     n = len(close)
     atr_arr = np.zeros(n, dtype=np.float64)
     chop_arr = np.full(n, 50.0, dtype=np.float64)
     adx_arr = np.full(n, 25.0, dtype=np.float64)
+    vwap_arr = np.copy(close)
+    rvol_arr = np.ones(n, dtype=np.float64)
     if n < 2:
-        return atr_arr, chop_arr, adx_arr
+        return atr_arr, chop_arr, adx_arr, vwap_arr, rvol_arr
 
     tr = np.zeros(n, dtype=np.float64)
     plus_dm = np.zeros(n, dtype=np.float64)
@@ -70,7 +79,32 @@ def _compute_indicator_series(
     dx_count = 0
     adx_val = 25.0
 
+    # Intraday VWAP accumulators reset on IST day boundary
+    cur_day = (ts[0] + IST_OFFSET_SEC) // 86400
+    pv_sum = ((high[0] + low[0] + close[0]) / 3.0) * vol[0]
+    v_sum = vol[0]
+    vwap_arr[0] = (pv_sum / v_sum) if v_sum > 1e-12 else close[0]
+
     for i in range(1, n):
+        day = (ts[i] + IST_OFFSET_SEC) // 86400
+        tp = (high[i] + low[i] + close[i]) / 3.0
+        if day != cur_day:
+            cur_day = day
+            pv_sum = tp * vol[i]
+            v_sum = vol[i]
+        else:
+            pv_sum += tp * vol[i]
+            v_sum += vol[i]
+        vwap_arr[i] = (pv_sum / v_sum) if v_sum > 1e-12 else close[i]
+
+        # Rolling 20-bar Relative Volume
+        if i >= 20:
+            v_acc = 0.0
+            for k in range(i - 20, i):
+                v_acc += vol[k]
+            v_avg = v_acc / 20.0
+            rvol_arr[i] = (vol[i] / v_avg) if v_avg > 1e-12 else 1.0
+
         # Rolling ATR + Choppiness over [i - period + 1 .. i]
         if i >= period:
             sum_tr = 0.0
@@ -121,7 +155,7 @@ def _compute_indicator_series(
                 adx_val = ((adx_val * (period - 1)) + dx) / period
             adx_arr[i] = adx_val
 
-    return atr_arr, chop_arr, adx_arr
+    return atr_arr, chop_arr, adx_arr, vwap_arr, rvol_arr
 
 
 @njit
@@ -163,7 +197,6 @@ def _extract_htf_order_blocks(
     last_sl_broken = True
 
     for i in range(6, n):
-        # Mitigate existing HTF OBs on close breach
         for k in range(count):
             if mit_ts[k] == 9999999999:
                 if dirs[k] == 1 and c[i] < z_low[k]:
@@ -247,6 +280,7 @@ def _simulate_symbol(
     h: np.ndarray,
     l: np.ndarray,
     c: np.ndarray,
+    v: np.ndarray,
     htf_ready: np.ndarray,
     htf_mit: np.ndarray,
     htf_dir: np.ndarray,
@@ -256,6 +290,8 @@ def _simulate_symbol(
     sl_atr_buffer: float,
     require_mtf: bool,
     require_fvg: bool,
+    require_vwap: bool,
+    min_impulse_rvol: float,
     use_chop_filter: bool,
     chop_max: float,
     adx_min: float,
@@ -265,10 +301,8 @@ def _simulate_symbol(
     np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray,
 ]:
     """
-    Zero-lookahead event-driven 5m Order Block pullback simulator.
-    Returns flat arrays of completed trades:
-      entry_ts, exit_ts, direction (+1/-1), entry_px, exit_px, stop_px, target_px,
-      net_r, exit_reason (1=TP, -1=SL, 0=EOD), flags (bit0=MTF, bit1=FVG).
+    Zero-lookahead 5m Order Block confirmed-rejection simulator.
+    Enters on candle close after price tests an OB and rejects in the trend/VWAP direction.
     """
     n = len(c)
     max_trades = max(1, n // 2)
@@ -290,10 +324,9 @@ def _simulate_symbol(
             t_stop[:0], t_target[:0], t_net_r[:0], t_reason[:0], t_flags[:0],
         )
 
-    atr_arr, chop_arr, adx_arr = _compute_indicator_series(h, l, c, 14)
+    atr_arr, chop_arr, adx_arr, vwap_arr, rvol_arr = _compute_indicator_series(ts, h, l, c, v, 14)
     sh_mask, sl_mask = detect_swings(h, l, 3, 3)
 
-    # Ring of up to 16 active 5m Order Blocks
     max_obs = 16
     ob_active = np.zeros(max_obs, dtype=np.int8)
     ob_dir = np.zeros(max_obs, dtype=np.int8)
@@ -301,6 +334,7 @@ def _simulate_symbol(
     ob_high = np.zeros(max_obs, dtype=np.float64)
     ob_fvg = np.zeros(max_obs, dtype=np.int8)
     ob_mtf = np.zeros(max_obs, dtype=np.int8)
+    ob_rvol = np.zeros(max_obs, dtype=np.float64)
     ob_slot = 0
 
     last_sh = -1.0
@@ -321,7 +355,7 @@ def _simulate_symbol(
     for i in range(6, n):
         ist_min = ((ts[i] + IST_OFFSET_SEC) % 86400) // 60
 
-        # 1. Manage existing open position (conservative: SL evaluated before TP)
+        # 1. Manage existing open position (conservative: SL checked before TP)
         if pos_dir != 0:
             exited = False
             exit_px = c[i]
@@ -372,15 +406,15 @@ def _simulate_symbol(
                 tc += 1
                 pos_dir = 0
 
-        # 2. Check new pullback entry into active 5m OB (09:30 - 14:30 IST)
-        if pos_dir == 0 and i >= 30 and 570 <= ist_min <= 870:
-            atr_prev = atr_arr[i - 1]
+        # 2. Confirmed rejection entry on candle close (09:30 - 14:15 IST)
+        elif i >= 30 and 570 <= ist_min <= 855:
+            atr_cur = atr_arr[i]
             chop_ok = True
             if use_chop_filter:
-                if chop_arr[i - 1] > chop_max or adx_arr[i - 1] < adx_min:
+                if chop_arr[i] > chop_max or adx_arr[i] < adx_min:
                     chop_ok = False
 
-            if chop_ok and atr_prev > 1e-9:
+            if chop_ok and atr_cur > 1e-9:
                 for k in range(max_obs):
                     if ob_active[k] != 1:
                         continue
@@ -388,73 +422,56 @@ def _simulate_symbol(
                         continue
                     if require_fvg and ob_fvg[k] == 0:
                         continue
+                    if ob_rvol[k] < min_impulse_rvol:
+                        continue
 
                     if ob_dir[k] == 1:
-                        # Bullish pullback into demand zone
-                        if l[i] <= ob_high[k] and o[i] > ob_low[k]:
-                            entry_px = o[i] if o[i] < ob_high[k] else ob_high[k]
-                            stop_px = ob_low[k] - sl_atr_buffer * atr_prev
+                        # Bullish rejection: dips into demand zone, closes green above zone & VWAP
+                        vwap_ok = (not require_vwap) or (c[i] > vwap_arr[i])
+                        if (
+                            vwap_ok
+                            and l[i] <= ob_high[k]
+                            and c[i] > o[i]
+                            and c[i] > ob_low[k]
+                            and c[i] >= ob_high[k]
+                        ):
+                            entry_px = c[i]
+                            wick_floor = l[i] if l[i] < ob_low[k] else ob_low[k]
+                            stop_px = wick_floor - sl_atr_buffer * atr_cur
                             risk = entry_px - stop_px
-                            if risk > 0.15 * atr_prev and risk < 3.5 * atr_prev:
-                                target_px = entry_px + risk_reward * risk
-                                ob_active[k] = 2  # Consumed (single-shot per OB)
-                                flags = (1 if ob_mtf[k] == 1 else 0) + (2 if ob_fvg[k] == 1 else 0)
-
-                                # Conservative: if entry bar itself plunges through stop, record SL
-                                if l[i] <= stop_px:
-                                    cost = (entry_px + stop_px) * slip_frac
-                                    t_entry_ts[tc] = ts[i]
-                                    t_exit_ts[tc] = ts[i]
-                                    t_dir[tc] = 1
-                                    t_entry[tc] = entry_px
-                                    t_exit[tc] = stop_px
-                                    t_stop[tc] = stop_px
-                                    t_target[tc] = target_px
-                                    t_net_r[tc] = (-risk - cost) / risk
-                                    t_reason[tc] = -1
-                                    t_flags[tc] = flags
-                                    tc += 1
-                                else:
-                                    pos_dir = 1
-                                    pos_entry_ts = ts[i]
-                                    pos_entry = entry_px
-                                    pos_stop = stop_px
-                                    pos_target = target_px
-                                    pos_risk = risk
-                                    pos_flags = flags
+                            if 0.35 * atr_cur <= risk <= 3.5 * atr_cur:
+                                pos_dir = 1
+                                pos_entry_ts = ts[i]
+                                pos_entry = entry_px
+                                pos_stop = stop_px
+                                pos_target = entry_px + risk_reward * risk
+                                pos_risk = risk
+                                pos_flags = (1 if ob_mtf[k] == 1 else 0) + (2 if ob_fvg[k] == 1 else 0)
+                                ob_active[k] = 2
                                 break
                     else:
-                        # Bearish pullback into supply zone
-                        if h[i] >= ob_low[k] and o[i] < ob_high[k]:
-                            entry_px = o[i] if o[i] > ob_low[k] else ob_low[k]
-                            stop_px = ob_high[k] + sl_atr_buffer * atr_prev
+                        # Bearish rejection: wicks into supply zone, closes red below zone & VWAP
+                        vwap_ok = (not require_vwap) or (c[i] < vwap_arr[i])
+                        if (
+                            vwap_ok
+                            and h[i] >= ob_low[k]
+                            and c[i] < o[i]
+                            and c[i] < ob_high[k]
+                            and c[i] <= ob_low[k]
+                        ):
+                            entry_px = c[i]
+                            wick_ceil = h[i] if h[i] > ob_high[k] else ob_high[k]
+                            stop_px = wick_ceil + sl_atr_buffer * atr_cur
                             risk = stop_px - entry_px
-                            if risk > 0.15 * atr_prev and risk < 3.5 * atr_prev:
-                                target_px = entry_px - risk_reward * risk
+                            if 0.35 * atr_cur <= risk <= 3.5 * atr_cur:
+                                pos_dir = -1
+                                pos_entry_ts = ts[i]
+                                pos_entry = entry_px
+                                pos_stop = stop_px
+                                pos_target = entry_px - risk_reward * risk
+                                pos_risk = risk
+                                pos_flags = (1 if ob_mtf[k] == 1 else 0) + (2 if ob_fvg[k] == 1 else 0)
                                 ob_active[k] = 2
-                                flags = (1 if ob_mtf[k] == 1 else 0) + (2 if ob_fvg[k] == 1 else 0)
-
-                                if h[i] >= stop_px:
-                                    cost = (entry_px + stop_px) * slip_frac
-                                    t_entry_ts[tc] = ts[i]
-                                    t_exit_ts[tc] = ts[i]
-                                    t_dir[tc] = -1
-                                    t_entry[tc] = entry_px
-                                    t_exit[tc] = stop_px
-                                    t_stop[tc] = stop_px
-                                    t_target[tc] = target_px
-                                    t_net_r[tc] = (-risk - cost) / risk
-                                    t_reason[tc] = -1
-                                    t_flags[tc] = flags
-                                    tc += 1
-                                else:
-                                    pos_dir = -1
-                                    pos_entry_ts = ts[i]
-                                    pos_entry = entry_px
-                                    pos_stop = stop_px
-                                    pos_target = target_px
-                                    pos_risk = risk
-                                    pos_flags = flags
                                 break
 
         # 3. Mitigate breached 5m OBs on bar i close
@@ -496,6 +513,7 @@ def _simulate_symbol(
             ob_high[ob_slot] = h[ob_idx]
             ob_fvg[ob_slot] = has_fvg
             ob_mtf[ob_slot] = has_mtf
+            ob_rvol[ob_slot] = rvol_arr[i]
             ob_slot = (ob_slot + 1) % max_obs
 
         if not last_sl_broken and last_sl > 0.0 and c[i] < last_sl:
@@ -520,6 +538,7 @@ def _simulate_symbol(
             ob_high[ob_slot] = h[ob_idx]
             ob_fvg[ob_slot] = has_fvg
             ob_mtf[ob_slot] = has_mtf
+            ob_rvol[ob_slot] = rvol_arr[i]
             ob_slot = (ob_slot + 1) % max_obs
 
     return (
@@ -536,17 +555,13 @@ def _run_monte_carlo(
     runs: int,
     seed: int = 42,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Bootstrap-resample trade R-multiples across `runs` simulations.
-    Returns (final_equities, max_drawdowns_pct, sampled_paths_matrix).
-    """
+    """Bootstrap-resample trade R-multiples across `runs` simulations."""
     n_trades = len(r_values)
     np.random.seed(seed)
 
     final_eq = np.empty(runs, dtype=np.float64)
     max_dds = np.empty(runs, dtype=np.float64)
 
-    # Sample up to 60 evenly spaced checkpoints for the UI fan chart
     n_steps = min(60, n_trades) if n_trades > 0 else 1
     step_size = max(1, n_trades // n_steps) if n_trades > 0 else 1
     checkpoints = np.empty((runs, n_steps + 1), dtype=np.float64)
@@ -586,16 +601,18 @@ def _run_monte_carlo(
     return final_eq, max_dds, checkpoints
 
 
-def _load_parquet_arrays(symbol: str, tf_name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _load_parquet_arrays(
+    symbol: str, tf_name: str
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     path = DATA_DIR / tf_name / f"{safe_symbol_filename(symbol)}.parquet"
     if not path.exists():
         empty_i = np.empty(0, dtype=np.int64)
         empty_f = np.empty(0, dtype=np.float64)
-        return empty_i, empty_f, empty_f, empty_f, empty_f
+        return empty_i, empty_f, empty_f, empty_f, empty_f, empty_f
 
     rows = duckdb.sql(
         f"""
-        SELECT timestamp, open, high, low, close
+        SELECT timestamp, open, high, low, close, volume
         FROM read_parquet('{path.as_posix()}')
         ORDER BY timestamp ASC
         """
@@ -603,7 +620,7 @@ def _load_parquet_arrays(symbol: str, tf_name: str) -> tuple[np.ndarray, np.ndar
     if not rows:
         empty_i = np.empty(0, dtype=np.int64)
         empty_f = np.empty(0, dtype=np.float64)
-        return empty_i, empty_f, empty_f, empty_f, empty_f
+        return empty_i, empty_f, empty_f, empty_f, empty_f, empty_f
 
     arr = np.asarray(rows, dtype=np.float64)
     return (
@@ -612,6 +629,7 @@ def _load_parquet_arrays(symbol: str, tf_name: str) -> tuple[np.ndarray, np.ndar
         np.ascontiguousarray(arr[:, 2]),
         np.ascontiguousarray(arr[:, 3]),
         np.ascontiguousarray(arr[:, 4]),
+        np.ascontiguousarray(arr[:, 5]),
     )
 
 
@@ -646,7 +664,6 @@ def _compute_metrics(trades: list[dict], initial_capital: float, risk_pct: float
     curve: list[dict] = []
     risk_frac = risk_pct / 100.0
 
-    # Downsample equity curve to max ~200 points for fast JSON transfer
     stride = max(1, len(trades) // 200)
     for idx, t in enumerate(trades):
         eq = max(1.0, eq * (1.0 + t["net_r"] * risk_frac))
@@ -667,7 +684,6 @@ def _compute_metrics(trades: list[dict], initial_capital: float, risk_pct: float
 
     std_r = float(np.std(r_arr, ddof=1)) if len(r_arr) > 1 else 0.0
     mean_r = float(np.mean(r_arr))
-    # Annualized Sharpe approximation scaled by sqrt(252 trading days)
     span_days = max(1.0, (trades[-1]["exit_ts"] - trades[0]["exit_ts"]) / 86400.0)
     trades_per_year = len(trades) * (252.0 / span_days)
     sharpe = (mean_r / std_r) * math.sqrt(max(1.0, trades_per_year)) if std_r > 1e-9 else 0.0
@@ -711,18 +727,17 @@ def run_walk_forward_backtest(config: BacktestConfig) -> dict:
     reason_map = {1: "TARGET", -1: "STOP", 0: "EOD"}
 
     for sym in symbols:
-        ts5, o5, h5, l5, c5 = _load_parquet_arrays(sym, "5m")
+        ts5, o5, h5, l5, c5, v5 = _load_parquet_arrays(sym, "5m")
         if len(c5) < 40:
             continue
         total_bars_scanned += len(c5)
 
-        ts1h, o1h, h1h, l1h, c1h = _load_parquet_arrays(sym, "1h")
-        ts1d, o1d, h1d, l1d, c1d = _load_parquet_arrays(sym, "1d")
+        ts1h, o1h, h1h, l1h, c1h, _ = _load_parquet_arrays(sym, "1h")
+        ts1d, o1d, h1d, l1d, c1d, _ = _load_parquet_arrays(sym, "1d")
 
         r1h, m1h, d1h, lo1h, hi1h = _extract_htf_order_blocks(ts1h, o1h, h1h, l1h, c1h, 3600)
         r1d, m1d, d1d, lo1d, hi1d = _extract_htf_order_blocks(ts1d, o1d, h1d, l1d, c1d, 57600)
 
-        # Merge 1h and 1d HTF zones sorted chronologically by ready_ts
         htf_ready = np.concatenate((r1h, r1d))
         htf_mit = np.concatenate((m1h, m1d))
         htf_dir = np.concatenate((d1h, d1d))
@@ -737,12 +752,14 @@ def run_walk_forward_backtest(config: BacktestConfig) -> dict:
             htf_high = htf_high[order]
 
         res = _simulate_symbol(
-            ts5, o5, h5, l5, c5,
+            ts5, o5, h5, l5, c5, v5,
             htf_ready, htf_mit, htf_dir, htf_low, htf_high,
             config.risk_reward,
             config.sl_atr_buffer,
             config.require_mtf,
             config.require_fvg,
+            config.require_vwap,
+            config.min_impulse_rvol,
             config.use_chop_filter,
             config.chop_max,
             config.adx_min,
@@ -770,7 +787,6 @@ def run_walk_forward_backtest(config: BacktestConfig) -> dict:
 
     all_trades.sort(key=lambda x: x["exit_ts"])
 
-    # Walk-Forward chronological split
     if all_trades:
         min_ts = all_trades[0]["exit_ts"]
         max_ts = all_trades[-1]["exit_ts"]
@@ -786,7 +802,6 @@ def run_walk_forward_backtest(config: BacktestConfig) -> dict:
     oos_metrics = _compute_metrics(out_of_sample, config.initial_capital, config.risk_per_trade_pct)
     combined_metrics = _compute_metrics(all_trades, config.initial_capital, config.risk_per_trade_pct)
 
-    # Attribution breakdown: MTF vs Non-MTF and FVG vs Non-FVG
     mtf_trades = [t for t in all_trades if t["mtf_confluence"]]
     non_mtf_trades = [t for t in all_trades if not t["mtf_confluence"]]
     attribution = {
@@ -802,7 +817,6 @@ def run_walk_forward_backtest(config: BacktestConfig) -> dict:
         },
     }
 
-    # Monte Carlo Bootstrap on combined realized R-multiples
     mc_source = out_of_sample if len(out_of_sample) >= 20 else all_trades
     mc_scope = "out_of_sample" if len(out_of_sample) >= 20 else "combined"
     if mc_source:

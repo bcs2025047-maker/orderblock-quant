@@ -33,21 +33,27 @@ def main() -> None:
     # Run 1 warms up Numba JIT compilation; Run 2 shows true compiled throughput
     cfg_filtered = BacktestConfig(
         require_mtf=True,
+        require_vwap=True,
+        min_impulse_rvol=1.5,
         use_chop_filter=True,
         risk_reward=2.0,
-        slippage_bps=5.0,
+        sl_atr_buffer=0.75,
+        slippage_bps=2.5,
     )
     res_filtered = run_walk_forward_backtest(cfg_filtered)
-    print_report("STRATEGY A: 5m OB + MTF Confluence + CHOP Gate", res_filtered)
+    print_report("STRATEGY A: Confirmed OB + MTF + VWAP + RVOL + CHOP", res_filtered)
 
     cfg_raw = BacktestConfig(
         require_mtf=False,
+        require_vwap=False,
+        min_impulse_rvol=0.0,
         use_chop_filter=False,
         risk_reward=2.0,
-        slippage_bps=5.0,
+        sl_atr_buffer=0.75,
+        slippage_bps=2.5,
     )
     res_raw = run_walk_forward_backtest(cfg_raw)
-    print_report("STRATEGY B: Raw Unfiltered 5m OB (Baseline)", res_raw)
+    print_report("STRATEGY B: Confirmed 5m OB Only (No MTF/VWAP/CHOP)", res_raw)
 
     attr = res_raw["attribution"]
     print(

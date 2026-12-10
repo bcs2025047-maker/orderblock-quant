@@ -65,30 +65,36 @@ class QuantEngine:
 
     def warmup_from_parquet(self, before_ts: int | None = None) -> int:
         """
-        Load historical 5m, 1h, and 1d Parquet candles via DuckDB.
+        Bulk-load historical 5m, 1h, and 1d Parquet candles in 3 vectorized DuckDB queries.
         Pass `before_ts` to prevent lookahead bias when replaying a historical date.
         """
         loaded_total = 0
         where_clause = f"WHERE timestamp < {int(before_ts)}" if before_ts is not None else ""
 
-        for symbol, st in self.states.items():
-            fname = f"{safe_symbol_filename(symbol)}.parquet"
-            for tf_name, buf in (("5m", st.buf_5m), ("1h", st.buf_1h), ("1d", st.buf_1d)):
-                path = DATA_DIR / tf_name / fname
-                if not path.exists():
-                    continue
-                rows = duckdb.sql(
-                    f"""
-                    SELECT timestamp, open, high, low, close, volume
-                    FROM read_parquet('{path.as_posix()}')
-                    {where_clause}
-                    ORDER BY timestamp ASC
-                    """
-                ).fetchall()
-                buf.load_historical(rows)
-                loaded_total += len(rows)
+        for tf_name, attr_name in (("5m", "buf_5m"), ("1h", "buf_1h"), ("1d", "buf_1d")):
+            tf_dir = DATA_DIR / tf_name
+            if not tf_dir.exists() or not any(tf_dir.glob("*.parquet")):
+                continue
+            glob_path = (tf_dir / "*.parquet").as_posix()
+            rows = duckdb.sql(
+                f"""
+                SELECT symbol, timestamp, open, high, low, close, volume
+                FROM read_parquet('{glob_path}')
+                {where_clause}
+                ORDER BY symbol ASC, timestamp ASC
+                """
+            ).fetchall()
 
-            # Set prev_close from the most recent daily candle
+            grouped: dict[str, list[tuple]] = {}
+            for sym, ts, o, h, l, c, v in rows:
+                if sym in self.states:
+                    grouped.setdefault(sym, []).append((ts, o, h, l, c, v))
+
+            for sym, sym_rows in grouped.items():
+                getattr(self.states[sym], attr_name).load_historical(sym_rows)
+                loaded_total += len(sym_rows)
+
+        for st in self.states.values():
             _, _, _, _, c_1d, _ = st.buf_1d.views()
             if len(c_1d) > 0:
                 st.prev_close = float(c_1d[-1])
