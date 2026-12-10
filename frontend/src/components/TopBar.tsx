@@ -1,0 +1,152 @@
+import type { EngineTelemetry, FeedMode, StreamMeta } from "../types/market";
+
+interface TopBarProps {
+  meta: StreamMeta | null;
+  telemetry: EngineTelemetry | null;
+  wsConnected: boolean;
+  sessions: string[];
+  selectedSession: string;
+  selectedSpeed: number;
+  switching: boolean;
+  errorMsg: string | null;
+  onSessionChange: (date: string) => void;
+  onSpeedChange: (speed: number) => void;
+  onSwitchMode: (mode: FeedMode) => void;
+}
+
+export function TopBar({
+  meta,
+  telemetry,
+  wsConnected,
+  sessions,
+  selectedSession,
+  selectedSpeed,
+  switching,
+  errorMsg,
+  onSessionChange,
+  onSpeedChange,
+  onSwitchMode,
+}: TopBarProps) {
+  const mode = meta?.mode ?? "replay";
+
+  return (
+    <header className="h-12 shrink-0 border-b border-slate-800 bg-[#0d1320] px-4 flex items-center justify-between gap-4">
+      {/* Left: Brand & Feed Mode Controls */}
+      <div className="flex items-center gap-4 min-w-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
+          <span className="text-sm font-semibold tracking-wider text-slate-100">
+            ORDERBLOCK QUANT
+          </span>
+          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+            NSE F&amp;O
+          </span>
+        </div>
+
+        <div className="h-5 w-px bg-slate-800" />
+
+        {/* Live vs Replay Switcher */}
+        <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800">
+          <button
+            disabled={switching}
+            onClick={() => onSwitchMode("live")}
+            className={`px-2.5 py-1 text-xs font-mono rounded transition ${
+              mode === "live"
+                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            LIVE FYERS
+          </button>
+          <button
+            disabled={switching}
+            onClick={() => onSwitchMode("replay")}
+            className={`px-2.5 py-1 text-xs font-mono rounded transition ${
+              mode === "replay"
+                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            REPLAY
+          </button>
+        </div>
+
+        {/* Replay Session & Speed Controls */}
+        <div className="hidden lg:flex items-center gap-2">
+          <select
+            value={selectedSession}
+            onChange={(e) => onSessionChange(e.target.value)}
+            className="bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300 rounded px-2 py-1 focus:outline-none focus:border-slate-600"
+          >
+            {sessions.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={selectedSpeed}
+            onChange={(e) => onSpeedChange(Number(e.target.value))}
+            className="bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300 rounded px-2 py-1 focus:outline-none focus:border-slate-600"
+          >
+            <option value={1}>1x</option>
+            <option value={10}>10x</option>
+            <option value={30}>30x</option>
+            <option value={100}>100x</option>
+            <option value={0}>MAX</option>
+          </select>
+
+          <button
+            disabled={switching}
+            onClick={() => onSwitchMode("replay")}
+            className="px-2.5 py-1 text-xs font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+          >
+            {switching ? "LOADING..." : "RESTART"}
+          </button>
+        </div>
+
+        {errorMsg && (
+          <span className="text-xs font-mono text-rose-400 truncate max-w-xs">
+            {errorMsg}
+          </span>
+        )}
+      </div>
+
+      {/* Right: Live Quant Engine Telemetry */}
+      <div className="flex items-center gap-4 text-xs font-mono tabular-nums shrink-0">
+        <div className="hidden md:flex items-center gap-3 text-slate-400">
+          <span>
+            TICKS{" "}
+            <strong className="text-slate-200">
+              {telemetry ? telemetry.ticks.toLocaleString() : "0"}
+            </strong>
+          </span>
+          <span>
+            p50{" "}
+            <strong className="text-emerald-400">
+              {telemetry ? `${telemetry.p50_us.toFixed(1)} us` : "--"}
+            </strong>
+          </span>
+          <span>
+            p99{" "}
+            <strong className="text-sky-400">
+              {telemetry ? `${(telemetry.p99_us / 1000).toFixed(2)} ms` : "--"}
+            </strong>
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-slate-950 border border-slate-800">
+          <span
+            className={`w-2 h-2 rounded-full ${
+              wsConnected ? "bg-emerald-400" : "bg-rose-500"
+            }`}
+          />
+          <span className="text-[11px] text-slate-300">
+            {wsConnected ? "STREAMING" : "OFFLINE"}
+          </span>
+        </div>
+      </div>
+    </header>
+  );
+}
