@@ -1,0 +1,13 @@
+# Secrets & tokens
+.env
+token.json
+
+# Python environment & cache
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+
+# Local market data dumps
+data/
+*.parquet
