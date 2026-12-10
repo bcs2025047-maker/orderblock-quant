@@ -116,3 +116,101 @@ export interface ChartLayerToggles {
   liquidity: boolean;
   vwap: boolean;
 }
+
+export type WorkspaceTab = "terminal" | "backtest";
+
+export interface BacktestConfig {
+  equities_only: boolean;
+  train_ratio: number;
+  risk_reward: number;
+  sl_atr_buffer: number;
+  require_mtf: boolean;
+  require_fvg: boolean;
+  require_vwap: boolean;
+  min_impulse_rvol: number;
+  use_chop_filter: boolean;
+  chop_max: number;
+  adx_min: number;
+  slippage_bps: number;
+  risk_per_trade_pct: number;
+  initial_capital: number;
+  monte_carlo_runs: number;
+}
+
+export interface EquityPoint {
+  trade_idx: number;
+  ts: number;
+  equity: number;
+  drawdown_pct: number;
+}
+
+export interface BacktestMetrics {
+  trades: number;
+  win_rate_pct: number;
+  profit_factor: number;
+  expectancy_r: number;
+  avg_win_r: number;
+  avg_loss_r: number;
+  total_return_pct: number;
+  final_capital: number;
+  max_drawdown_pct: number;
+  sharpe_ratio: number;
+  equity_curve: EquityPoint[];
+}
+
+export interface MonteCarloPoint {
+  step: number;
+  p05: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p95: number;
+}
+
+export interface MonteCarloResult {
+  scope: string;
+  runs: number;
+  sample_trades: number;
+  p05_return_pct: number;
+  p50_return_pct: number;
+  p95_return_pct: number;
+  p50_max_dd_pct: number;
+  p95_max_dd_pct: number;
+  prob_profitable_pct: number;
+  risk_of_ruin_25pct: number;
+  fan_chart: MonteCarloPoint[];
+}
+
+export interface BacktestTrade {
+  symbol: string;
+  entry_ts: number;
+  exit_ts: number;
+  direction: "LONG" | "SHORT";
+  entry_price: number;
+  exit_price: number;
+  stop_price: number;
+  target_price: number;
+  net_r: number;
+  exit_reason: "TARGET" | "STOP" | "EOD";
+  mtf_confluence: boolean;
+  has_fvg: boolean;
+}
+
+export interface BacktestResult {
+  config: BacktestConfig;
+  meta: {
+    symbols_tested: number;
+    bars_scanned: number;
+    split_ts: number;
+    runtime_ms: number;
+  };
+  in_sample: BacktestMetrics;
+  out_of_sample: BacktestMetrics;
+  combined: BacktestMetrics;
+  attribution: {
+    mtf_only: { trades: number; win_rate_pct: number; expectancy_r: number };
+    non_mtf: { trades: number; win_rate_pct: number; expectancy_r: number };
+  };
+  monte_carlo: MonteCarloResult;
+  recent_trades: BacktestTrade[];
+}

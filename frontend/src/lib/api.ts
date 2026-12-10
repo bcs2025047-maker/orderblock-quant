@@ -1,4 +1,4 @@
-import type { FeedMode } from "../types/market";
+import type { BacktestConfig, BacktestResult, FeedMode } from "../types/market";
 
 export const API_BASE =
   import.meta.env.VITE_API_BASE || "http://localhost:8000";
@@ -38,4 +38,20 @@ export async function switchFeedMode(payload: {
     return { ok: false, error: err.detail || "Mode switch failed" };
   }
   return { ok: true };
+}
+
+export async function runWalkForwardBacktest(
+  config: BacktestConfig
+): Promise<BacktestResult> {
+  const res = await fetch(`${API_BASE}/api/backtest/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(config),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Backtest execution failed" }));
+    throw new Error(err.detail || "Backtest execution failed");
+  }
+  const json = await res.json();
+  return json.data as BacktestResult;
 }

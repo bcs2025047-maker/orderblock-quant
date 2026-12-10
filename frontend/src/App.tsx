@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BacktestLab } from "./components/BacktestLab";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { QuantChart } from "./components/QuantChart";
 import { ScannerPanel } from "./components/ScannerPanel";
@@ -10,9 +11,11 @@ import type {
   FeedMode,
   LeaderboardData,
   StreamMeta,
+  WorkspaceTab,
 } from "./types/market";
 
 export default function App() {
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal");
   const [meta, setMeta] = useState<StreamMeta | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardData | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("NSE:RELIANCE-EQ");
@@ -33,7 +36,6 @@ export default function App() {
     vwap: true,
   });
 
-  // Load available historical Parquet sessions for Replay mode
   useEffect(() => {
     fetchSessions().then((list) => {
       setSessions(list);
@@ -41,7 +43,6 @@ export default function App() {
     });
   }, []);
 
-  // Connect /ws/scanner with automatic reconnect
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
@@ -78,7 +79,6 @@ export default function App() {
     };
   }, []);
 
-  // Connect /ws/chart/{symbol} whenever selectedSymbol changes
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
@@ -134,6 +134,8 @@ export default function App() {
   return (
     <div className="h-screen w-screen flex flex-col bg-[#090d16] text-slate-200 overflow-hidden">
       <TopBar
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
         meta={meta}
         telemetry={leaderboard?.telemetry ?? null}
         wsConnected={wsConnected}
@@ -147,19 +149,23 @@ export default function App() {
         onSwitchMode={handleSwitchMode}
       />
 
-      <main className="flex-1 flex min-h-0 overflow-hidden">
-        <ScannerPanel
-          leaderboard={leaderboard}
-          selectedSymbol={selectedSymbol}
-          onSelectSymbol={setSelectedSymbol}
-        />
-        <QuantChart
-          snapshot={chartSnapshot}
-          layers={layers}
-          onToggleLayer={handleToggleLayer}
-        />
-        <InspectorPanel snapshot={chartSnapshot} />
-      </main>
+      {activeTab === "terminal" ? (
+        <main className="flex-1 flex min-h-0 overflow-hidden">
+          <ScannerPanel
+            leaderboard={leaderboard}
+            selectedSymbol={selectedSymbol}
+            onSelectSymbol={setSelectedSymbol}
+          />
+          <QuantChart
+            snapshot={chartSnapshot}
+            layers={layers}
+            onToggleLayer={handleToggleLayer}
+          />
+          <InspectorPanel snapshot={chartSnapshot} />
+        </main>
+      ) : (
+        <BacktestLab />
+      )}
     </div>
   );
 }

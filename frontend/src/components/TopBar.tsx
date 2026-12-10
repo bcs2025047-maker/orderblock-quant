@@ -1,6 +1,13 @@
-import type { EngineTelemetry, FeedMode, StreamMeta } from "../types/market";
+import type {
+  EngineTelemetry,
+  FeedMode,
+  StreamMeta,
+  WorkspaceTab,
+} from "../types/market";
 
 interface TopBarProps {
+  activeTab: WorkspaceTab;
+  onTabChange: (tab: WorkspaceTab) => void;
   meta: StreamMeta | null;
   telemetry: EngineTelemetry | null;
   wsConnected: boolean;
@@ -15,6 +22,8 @@ interface TopBarProps {
 }
 
 export function TopBar({
+  activeTab,
+  onTabChange,
   meta,
   telemetry,
   wsConnected,
@@ -31,80 +40,105 @@ export function TopBar({
 
   return (
     <header className="h-12 shrink-0 border-b border-slate-800 bg-[#0d1320] px-4 flex items-center justify-between gap-4">
-      {/* Left: Brand & Feed Mode Controls */}
-      <div className="flex items-center gap-4 min-w-0">
+      {/* Left: Brand, Workspace Tabs & Feed Controls */}
+      <div className="flex items-center gap-3 min-w-0">
         <div className="flex items-center gap-2 shrink-0">
           <div className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
           <span className="text-sm font-semibold tracking-wider text-slate-100">
             ORDERBLOCK QUANT
           </span>
-          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
-            NSE F&amp;O
-          </span>
         </div>
 
-        <div className="h-5 w-px bg-slate-800" />
-
-        {/* Live vs Replay Switcher */}
-        <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800">
+        {/* Workspace Switcher */}
+        <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800 shrink-0">
           <button
-            disabled={switching}
-            onClick={() => onSwitchMode("live")}
+            onClick={() => onTabChange("terminal")}
             className={`px-2.5 py-1 text-xs font-mono rounded transition ${
-              mode === "live"
-                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+              activeTab === "terminal"
+                ? "bg-slate-800 text-slate-100 border border-slate-600"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            LIVE FYERS
+            LIVE TERMINAL
           </button>
           <button
-            disabled={switching}
-            onClick={() => onSwitchMode("replay")}
+            onClick={() => onTabChange("backtest")}
             className={`px-2.5 py-1 text-xs font-mono rounded transition ${
-              mode === "replay"
-                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+              activeTab === "backtest"
+                ? "bg-violet-500/20 text-violet-300 border border-violet-500/40"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            REPLAY
+            BACKTEST LAB
           </button>
         </div>
 
-        {/* Replay Session & Speed Controls */}
-        <div className="hidden lg:flex items-center gap-2">
-          <select
-            value={selectedSession}
-            onChange={(e) => onSessionChange(e.target.value)}
-            className="bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300 rounded px-2 py-1 focus:outline-none focus:border-slate-600"
-          >
-            {sessions.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
+        {activeTab === "terminal" && (
+          <>
+            <div className="h-5 w-px bg-slate-800 hidden sm:block" />
 
-          <select
-            value={selectedSpeed}
-            onChange={(e) => onSpeedChange(Number(e.target.value))}
-            className="bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300 rounded px-2 py-1 focus:outline-none focus:border-slate-600"
-          >
-            <option value={1}>1x</option>
-            <option value={10}>10x</option>
-            <option value={30}>30x</option>
-            <option value={100}>100x</option>
-            <option value={0}>MAX</option>
-          </select>
+            {/* Live vs Replay Switcher */}
+            <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800">
+              <button
+                disabled={switching}
+                onClick={() => onSwitchMode("live")}
+                className={`px-2.5 py-1 text-xs font-mono rounded transition ${
+                  mode === "live"
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                LIVE FYERS
+              </button>
+              <button
+                disabled={switching}
+                onClick={() => onSwitchMode("replay")}
+                className={`px-2.5 py-1 text-xs font-mono rounded transition ${
+                  mode === "replay"
+                    ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                REPLAY
+              </button>
+            </div>
 
-          <button
-            disabled={switching}
-            onClick={() => onSwitchMode("replay")}
-            className="px-2.5 py-1 text-xs font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
-          >
-            {switching ? "LOADING..." : "RESTART"}
-          </button>
-        </div>
+            {/* Replay Session & Speed Controls */}
+            <div className="hidden xl:flex items-center gap-2">
+              <select
+                value={selectedSession}
+                onChange={(e) => onSessionChange(e.target.value)}
+                className="bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300 rounded px-2 py-1 focus:outline-none focus:border-slate-600"
+              >
+                {sessions.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={selectedSpeed}
+                onChange={(e) => onSpeedChange(Number(e.target.value))}
+                className="bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300 rounded px-2 py-1 focus:outline-none focus:border-slate-600"
+              >
+                <option value={1}>1x</option>
+                <option value={10}>10x</option>
+                <option value={30}>30x</option>
+                <option value={100}>100x</option>
+                <option value={0}>MAX</option>
+              </select>
+
+              <button
+                disabled={switching}
+                onClick={() => onSwitchMode("replay")}
+                className="px-2.5 py-1 text-xs font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+              >
+                {switching ? "LOADING..." : "RESTART"}
+              </button>
+            </div>
+          </>
+        )}
 
         {errorMsg && (
           <span className="text-xs font-mono text-rose-400 truncate max-w-xs">
