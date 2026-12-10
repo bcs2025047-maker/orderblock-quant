@@ -10,6 +10,9 @@ import type {
 } from "../types/market";
 
 const DEFAULT_CONFIG: BacktestConfig = {
+ require_sweep: false,
+ breakeven_at_1r: true,
+ allow_overnight: true,
   equities_only: true,
   train_ratio: 0.7,
   risk_reward: 1.5,
@@ -163,6 +166,21 @@ export function BacktestLab() {
             checked={config.use_chop_filter}
             onChange={(v) => setConfig({ ...config, use_chop_filter: v })}
           />
+          <ToggleRow
+             label="Require Liquidity Sweep Trap"
+             checked={config.require_sweep}
+             onChange={(v) => setConfig({ ...config, require_sweep: v })}
+           />
+          <ToggleRow
+             label="Breakeven Stop Trail at +1R"
+  checked={config.breakeven_at_1r}
+  onChange={(v) => setConfig({ ...config, breakeven_at_1r: v })}
+/>
+<ToggleRow
+  label="Allow Swing Hold (No 15:15 Cut)"
+  checked={config.allow_overnight}
+  onChange={(v) => setConfig({ ...config, allow_overnight: v })}
+/>
         </div>
 
         {/* Numeric Sliders */}
@@ -446,11 +464,13 @@ export function BacktestLab() {
                         <td className="py-1.5 px-3">
                           <span
                             className={`text-[10px] px-1.5 py-0.5 rounded ${
-                              t.exit_reason === "TARGET"
-                                ? "bg-emerald-500/15 text-emerald-300"
-                                : t.exit_reason === "STOP"
-                                ? "bg-rose-500/15 text-rose-300"
-                                : "bg-slate-800 text-slate-400"
+                             t.exit_reason === "TARGET"
+  ? "bg-emerald-500/15 text-emerald-300"
+  : t.exit_reason === "STOP"
+  ? "bg-rose-500/15 text-rose-300"
+  : t.exit_reason === "BREAKEVEN"
+  ? "bg-sky-500/15 text-sky-300"
+  : "bg-slate-800 text-slate-400"
                             }`}
                           >
                             {t.exit_reason}
@@ -467,6 +487,11 @@ export function BacktestLab() {
                               FVG
                             </span>
                           )}
+                          {t.has_sweep && (
+                             <span className="text-[9px] px-1 py-0.5 rounded bg-violet-500/20 text-violet-300">
+                               TRAP
+                             </span>
+                            )}
                         </td>
                       </tr>
                     ))}

@@ -1,4 +1,9 @@
 from contextlib import asynccontextmanager
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from sqlalchemy.orm import Session
+
+from app.journal.database import SessionLocal, init_db
+from app.journal import service as journal_service
 import asyncio
 from app.backtest.simulator import BacktestConfig, run_walk_forward_backtest
 import os
@@ -11,10 +16,18 @@ from pydantic import BaseModel, Field
 from app.services.stream_manager import StreamManager
 
 manager = StreamManager()
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+
+    init_db()
     default_mode = os.getenv("DEFAULT_FEED_MODE", "replay")
     if default_mode not in ("replay", "live"):
         default_mode = "replay"
@@ -56,10 +69,13 @@ class BacktestRequest(BaseModel):
     train_ratio: float = Field(default=0.70, ge=0.40, le=0.90)
     risk_reward: float = Field(default=2.0, ge=0.5, le=6.0)
     sl_atr_buffer: float = Field(default=0.75, ge=0.0, le=2.0)
-    require_mtf: bool = True
-    require_fvg: bool = False
+    require_mtf: bool = False
+    require_fvg: bool = True
     require_vwap: bool = True
-    min_impulse_rvol: float = Field(default=1.5, ge=0.0, le=5.0)
+    require_sweep: bool = False
+    breakeven_at_1r: bool = True
+    allow_overnight: bool = True
+    min_impulse_rvol: float = Field(default=1.0, ge=0.0, le=5.0)
     use_chop_filter: bool = True
     chop_max: float = Field(default=61.8, ge=40.0, le=85.0)
     adx_min: float = Field(default=18.0, ge=5.0, le=40.0)
@@ -120,6 +136,81 @@ async def switch_mode(req: ModeSwitchRequest) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 @app.post("/api/backtest/run")
+class PositionSizeRequest(BaseModel):
+    capital: float = Field(gt=0)
+    risk_pct: float = Field(default=1.0, gt=0, le=10.0)
+    entry_price: float = Field(gt=0)
+    stop_price: float = Field(gt=0)
+    target_price: float = Field(gt=0)
+    direction: Literal["LONG", "SHORT"]
+    lot_size: int = Field(default=1, ge=1)
+
+
+class CreateTradeRequest(BaseModel):
+    symbol: str
+    direction: Literal["LONG", "SHORT"]
+    entry_price: float = Field(gt=0)
+    stop_price: float = Field(gt=0)
+    target_price: float = Field(gt=0)
+    quantity: int = Field(gt=0)
+    fees_inr: float = Field(default=0.0, ge=0.0)
+    regime: str = "TRENDING"
+    setup_tags: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class CloseTradeRequest(BaseModel):
+    exit_price: float = Field(gt=0)
+    fees_inr: float | None = Field(default=None, ge=0.0)
+    notes: str | None = None
+
+
+@app.post("/api/journal/position-size")
+def calc_position_size(req: PositionSizeRequest) -> dict:
+    try:
+        return {"ok": True, "data": journal_service.calculate_position_size(**req.model_dump())}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/journal/trades")
+def get_journal_trades(status: str | None = None, db: Session = Depends(get_db)) -> dict:
+    return {"ok": True, "data": journal_service.list_trades(db, status=status)}
+
+
+@app.post("/api/journal/trades")
+def create_journal_trade(req: CreateTradeRequest, db: Session = Depends(get_db)) -> dict:
+    try:
+        row = journal_service.create_trade(db, req.model_dump())
+        return {"ok": True, "data": row}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/journal/trades/{trade_id}/close")
+def close_journal_trade(
+    trade_id: int, req: CloseTradeRequest, db: Session = Depends(get_db)
+) -> dict:
+    try:
+        row = journal_service.close_trade(
+            db, trade_id, req.exit_price, fees_inr=req.fees_inr, notes=req.notes
+        )
+        return {"ok": True, "data": row}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/journal/trades/{trade_id}")
+def delete_journal_trade(trade_id: int, db: Session = Depends(get_db)) -> dict:
+    deleted = journal_service.delete_trade(db, trade_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Trade #{trade_id} not found.")
+    return {"ok": True}
+
+
+@app.get("/api/journal/analytics")
+def get_journal_analytics(db: Session = Depends(get_db)) -> dict:
+    return {"ok": True, "data": journal_service.compute_journal_analytics(db)}
 async def run_backtest(req: BacktestRequest) -> dict:
     try:
         cfg = BacktestConfig(**req.model_dump())

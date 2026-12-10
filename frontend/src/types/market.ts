@@ -117,7 +117,7 @@ export interface ChartLayerToggles {
   vwap: boolean;
 }
 
-export type WorkspaceTab = "terminal" | "backtest";
+export type WorkspaceTab = "terminal" | "backtest" | "journal";
 
 export interface BacktestConfig {
   equities_only: boolean;
@@ -127,6 +127,9 @@ export interface BacktestConfig {
   require_mtf: boolean;
   require_fvg: boolean;
   require_vwap: boolean;
+  require_sweep: boolean;
+  breakeven_at_1r: boolean;
+  allow_overnight: boolean;
   min_impulse_rvol: number;
   use_chop_filter: boolean;
   chop_max: number;
@@ -191,9 +194,10 @@ export interface BacktestTrade {
   stop_price: number;
   target_price: number;
   net_r: number;
-  exit_reason: "TARGET" | "STOP" | "EOD";
+  exit_reason: "TARGET" | "STOP" | "EOD" | "BREAKEVEN";
   mtf_confluence: boolean;
   has_fvg: boolean;
+  has_sweep: boolean;
 }
 
 export interface BacktestResult {

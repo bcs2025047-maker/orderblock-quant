@@ -17,14 +17,17 @@ class BacktestConfig:
     train_ratio: float = 0.70
     risk_reward: float = 2.0
     sl_atr_buffer: float = 0.75
-    require_mtf: bool = True
-    require_fvg: bool = False
+    require_mtf: bool = False
+    require_fvg: bool = True
     require_vwap: bool = True
-    min_impulse_rvol: float = 1.5
+    require_sweep: bool = False
+    breakeven_at_1r: bool = True
+    allow_overnight: bool = True
+    min_impulse_rvol: float = 1.0
     use_chop_filter: bool = True
     chop_max: float = 61.8
     adx_min: float = 18.0
-    slippage_bps: float = 2.5       # Per side (5 bps round-trip for liquid NSE F&O MIS)
+    slippage_bps: float = 2.5       # Per side (5 bps round-trip for liquid NSE F&O)
     risk_per_trade_pct: float = 1.0
     initial_capital: float = 100000.0
     monte_carlo_runs: int = 1000
@@ -79,7 +82,6 @@ def _compute_indicator_series(
     dx_count = 0
     adx_val = 25.0
 
-    # Intraday VWAP accumulators reset on IST day boundary
     cur_day = (ts[0] + IST_OFFSET_SEC) // 86400
     pv_sum = ((high[0] + low[0] + close[0]) / 3.0) * vol[0]
     v_sum = vol[0]
@@ -97,7 +99,6 @@ def _compute_indicator_series(
             v_sum += vol[i]
         vwap_arr[i] = (pv_sum / v_sum) if v_sum > 1e-12 else close[i]
 
-        # Rolling 20-bar Relative Volume
         if i >= 20:
             v_acc = 0.0
             for k in range(i - 20, i):
@@ -105,7 +106,6 @@ def _compute_indicator_series(
             v_avg = v_acc / 20.0
             rvol_arr[i] = (vol[i] / v_avg) if v_avg > 1e-12 else 1.0
 
-        # Rolling ATR + Choppiness over [i - period + 1 .. i]
         if i >= period:
             sum_tr = 0.0
             max_h = -1e18
@@ -128,7 +128,6 @@ def _compute_indicator_series(
             else:
                 chop_arr[i] = 100.0
 
-        # Wilder ADX
         if i <= period:
             tr_s += tr[i]
             pdm_s += plus_dm[i]
@@ -291,6 +290,9 @@ def _simulate_symbol(
     require_mtf: bool,
     require_fvg: bool,
     require_vwap: bool,
+    require_sweep: bool,
+    breakeven_at_1r: bool,
+    allow_overnight: bool,
     min_impulse_rvol: float,
     use_chop_filter: bool,
     chop_max: float,
@@ -301,8 +303,12 @@ def _simulate_symbol(
     np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray,
 ]:
     """
-    Zero-lookahead 5m Order Block confirmed-rejection simulator.
-    Enters on candle close after price tests an OB and rejects in the trend/VWAP direction.
+    Zero-lookahead 5m Order Block simulator with:
+      - PDH/PDL/ORH/ORL Liquidity Sweep Trap tracking
+      - Optional +1R Breakeven stop trailing (evaluated post-bar to avoid lookahead)
+      - Optional Swing Hold (disables 15:15 IST forced EOD square-off)
+    flags bitmask: bit0=MTF, bit1=FVG, bit2=SWEEP
+    exit_reason: 1=TARGET, -1=STOP, 0=EOD, 2=BREAKEVEN
     """
     n = len(c)
     max_trades = max(1, n // 2)
@@ -342,6 +348,17 @@ def _simulate_symbol(
     last_sl = -1.0
     last_sl_broken = True
 
+    # Liquidity level trackers (PDH/PDL + 15m Opening Range ORH/ORL)
+    cur_day = (ts[0] + IST_OFFSET_SEC) // 86400
+    day_high = h[0]
+    day_low = l[0]
+    pdh = -1.0
+    pdl = -1.0
+    orh = -1.0
+    orl = -1.0
+    last_bull_trap_idx = -9999
+    last_bear_trap_idx = -9999
+
     pos_dir = 0
     pos_entry_ts = 0
     pos_entry = 0.0
@@ -349,13 +366,57 @@ def _simulate_symbol(
     pos_target = 0.0
     pos_risk = 0.0
     pos_flags = 0
+    pos_be_active = 0
 
     slip_frac = slippage_bps / 10000.0
 
-    for i in range(6, n):
+    for i in range(1, n):
+        day = (ts[i] + IST_OFFSET_SEC) // 86400
         ist_min = ((ts[i] + IST_OFFSET_SEC) % 86400) // 60
 
-        # 1. Manage existing open position (conservative: SL checked before TP)
+        # Rollover IST day boundaries for PDH/PDL and ORH/ORL
+        if day != cur_day:
+            pdh = day_high
+            pdl = day_low
+            day_high = h[i]
+            day_low = l[i]
+            orh = -1.0
+            orl = -1.0
+            cur_day = day
+        else:
+            if h[i] > day_high:
+                day_high = h[i]
+            if l[i] < day_low:
+                day_low = l[i]
+
+        # Build 15-min Opening Range (09:15 - 09:30 IST => minutes 555..569)
+        if 555 <= ist_min < 570:
+            if orh < 0.0 or h[i] > orh:
+                orh = h[i]
+            if orl < 0.0 or l[i] < orl:
+                orl = l[i]
+
+        # Detect liquidity sweep traps on candle close
+        bull_trap = False
+        bear_trap = False
+        if pdl > 0.0 and l[i] < pdl and c[i] > pdl:
+            bull_trap = True
+        if ist_min >= 570 and orl > 0.0 and l[i] < orl and c[i] > orl:
+            bull_trap = True
+        if pdh > 0.0 and h[i] > pdh and c[i] < pdh:
+            bear_trap = True
+        if ist_min >= 570 and orh > 0.0 and h[i] > orh and c[i] < orh:
+            bear_trap = True
+
+        if bull_trap:
+            last_bull_trap_idx = i
+        if bear_trap:
+            last_bear_trap_idx = i
+
+        if i < 6:
+            continue
+
+        # 1. Manage existing open position (conservative: SL evaluated before TP)
         if pos_dir != 0:
             exited = False
             exit_px = c[i]
@@ -364,29 +425,38 @@ def _simulate_symbol(
             if pos_dir == 1:
                 if l[i] <= pos_stop:
                     exit_px = pos_stop if o[i] > pos_stop else o[i]
-                    reason = -1
+                    reason = 2 if pos_be_active == 1 else -1
                     exited = True
                 elif h[i] >= pos_target:
                     exit_px = pos_target if o[i] < pos_target else o[i]
                     reason = 1
                     exited = True
-                elif ist_min >= 915:  # 15:15 IST intraday square-off
+                elif (not allow_overnight) and ist_min >= 915:
                     exit_px = c[i]
                     reason = 0
                     exited = True
+                elif breakeven_at_1r and pos_be_active == 0:
+                    # Trail stop to cost-adjusted breakeven after +1.0R reached
+                    if h[i] >= pos_entry + pos_risk:
+                        pos_stop = pos_entry * (1.0 + 2.0 * slip_frac)
+                        pos_be_active = 1
             else:
                 if h[i] >= pos_stop:
                     exit_px = pos_stop if o[i] < pos_stop else o[i]
-                    reason = -1
+                    reason = 2 if pos_be_active == 1 else -1
                     exited = True
                 elif l[i] <= pos_target:
                     exit_px = pos_target if o[i] > pos_target else o[i]
                     reason = 1
                     exited = True
-                elif ist_min >= 915:
+                elif (not allow_overnight) and ist_min >= 915:
                     exit_px = c[i]
                     reason = 0
                     exited = True
+                elif breakeven_at_1r and pos_be_active == 0:
+                    if l[i] <= pos_entry - pos_risk:
+                        pos_stop = pos_entry * (1.0 - 2.0 * slip_frac)
+                        pos_be_active = 1
 
             if exited:
                 gross = (exit_px - pos_entry) if pos_dir == 1 else (pos_entry - exit_px)
@@ -405,9 +475,10 @@ def _simulate_symbol(
                 t_flags[tc] = pos_flags
                 tc += 1
                 pos_dir = 0
+                pos_be_active = 0
 
-        # 2. Confirmed rejection entry on candle close (09:30 - 14:15 IST)
-        elif i >= 30 and 570 <= ist_min <= 855:
+        # 2. Confirmed rejection entry on candle close (09:30 - 14:45 IST)
+        elif i >= 30 and 570 <= ist_min <= 885:
             atr_cur = atr_arr[i]
             chop_ok = True
             if use_chop_filter:
@@ -426,7 +497,9 @@ def _simulate_symbol(
                         continue
 
                     if ob_dir[k] == 1:
-                        # Bullish rejection: dips into demand zone, closes green above zone & VWAP
+                        has_sweep = 1 if (i - last_bull_trap_idx) <= 12 else 0
+                        if require_sweep and has_sweep == 0:
+                            continue
                         vwap_ok = (not require_vwap) or (c[i] > vwap_arr[i])
                         if (
                             vwap_ok
@@ -446,11 +519,18 @@ def _simulate_symbol(
                                 pos_stop = stop_px
                                 pos_target = entry_px + risk_reward * risk
                                 pos_risk = risk
-                                pos_flags = (1 if ob_mtf[k] == 1 else 0) + (2 if ob_fvg[k] == 1 else 0)
+                                pos_be_active = 0
+                                pos_flags = (
+                                    (1 if ob_mtf[k] == 1 else 0)
+                                    + (2 if ob_fvg[k] == 1 else 0)
+                                    + (4 if has_sweep == 1 else 0)
+                                )
                                 ob_active[k] = 2
                                 break
                     else:
-                        # Bearish rejection: wicks into supply zone, closes red below zone & VWAP
+                        has_sweep = 1 if (i - last_bear_trap_idx) <= 12 else 0
+                        if require_sweep and has_sweep == 0:
+                            continue
                         vwap_ok = (not require_vwap) or (c[i] < vwap_arr[i])
                         if (
                             vwap_ok
@@ -470,7 +550,12 @@ def _simulate_symbol(
                                 pos_stop = stop_px
                                 pos_target = entry_px - risk_reward * risk
                                 pos_risk = risk
-                                pos_flags = (1 if ob_mtf[k] == 1 else 0) + (2 if ob_fvg[k] == 1 else 0)
+                                pos_be_active = 0
+                                pos_flags = (
+                                    (1 if ob_mtf[k] == 1 else 0)
+                                    + (2 if ob_fvg[k] == 1 else 0)
+                                    + (4 if has_sweep == 1 else 0)
+                                )
                                 ob_active[k] = 2
                                 break
 
@@ -724,7 +809,7 @@ def run_walk_forward_backtest(config: BacktestConfig) -> dict:
 
     all_trades: list[dict] = []
     total_bars_scanned = 0
-    reason_map = {1: "TARGET", -1: "STOP", 0: "EOD"}
+    reason_map = {1: "TARGET", -1: "STOP", 0: "EOD", 2: "BREAKEVEN"}
 
     for sym in symbols:
         ts5, o5, h5, l5, c5, v5 = _load_parquet_arrays(sym, "5m")
@@ -759,6 +844,9 @@ def run_walk_forward_backtest(config: BacktestConfig) -> dict:
             config.require_mtf,
             config.require_fvg,
             config.require_vwap,
+            config.require_sweep,
+            config.breakeven_at_1r,
+            config.allow_overnight,
             config.min_impulse_rvol,
             config.use_chop_filter,
             config.chop_max,
@@ -782,6 +870,7 @@ def run_walk_forward_backtest(config: BacktestConfig) -> dict:
                     "exit_reason": reason_map.get(int(reasons[k]), "EOD"),
                     "mtf_confluence": bool(int(flags[k]) & 1),
                     "has_fvg": bool(int(flags[k]) & 2),
+                    "has_sweep": bool(int(flags[k]) & 4),
                 }
             )
 
