@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+import asyncio
+from app.backtest.simulator import BacktestConfig, run_walk_forward_backtest
 import os
 from typing import Literal
 
@@ -47,6 +49,22 @@ class ModeSwitchRequest(BaseModel):
     mode: Literal["replay", "live"]
     session_date: str | None = None
     speed: float = Field(default=30.0, ge=0.0, le=500.0)
+
+class BacktestRequest(BaseModel):
+    symbols: list[str] | None = None
+    equities_only: bool = True
+    train_ratio: float = Field(default=0.70, ge=0.40, le=0.90)
+    risk_reward: float = Field(default=2.0, ge=0.5, le=6.0)
+    sl_atr_buffer: float = Field(default=0.25, ge=0.0, le=2.0)
+    require_mtf: bool = True
+    require_fvg: bool = False
+    use_chop_filter: bool = True
+    chop_max: float = Field(default=61.8, ge=40.0, le=85.0)
+    adx_min: float = Field(default=18.0, ge=5.0, le=40.0)
+    slippage_bps: float = Field(default=5.0, ge=0.0, le=50.0)
+    risk_per_trade_pct: float = Field(default=1.0, ge=0.25, le=5.0)
+    initial_capital: float = Field(default=100000.0, ge=10000.0, le=10000000.0)
+    monte_carlo_runs: int = Field(default=1000, ge=100, le=5000)
 
 
 @app.get("/api/health")
@@ -99,6 +117,14 @@ async def switch_mode(req: ModeSwitchRequest) -> dict:
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+@app.post("/api/backtest/run")
+async def run_backtest(req: BacktestRequest) -> dict:
+    try:
+        cfg = BacktestConfig(**req.model_dump())
+        result = await asyncio.to_thread(run_walk_forward_backtest, cfg)
+        return {"ok": True, "data": result}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 @app.websocket("/ws/scanner")
 async def ws_scanner(websocket: WebSocket) -> None:
