@@ -9,7 +9,7 @@ __pycache__/
 *.log
 
 # Local market data dumps
-data/
+/data/
 *.parquet
 # Frontend
 frontend/node_modules/
