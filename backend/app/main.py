@@ -1,5 +1,9 @@
 
 import asyncio
+from fastapi.responses import RedirectResponse
+
+from app.data.sync_service import is_nse_market_hours, run_incremental_sync, sync_state
+from app.feeds.fyers_auth import exchange_auth_code, get_auth_url, is_token_valid_today
 from contextlib import asynccontextmanager
 import os
 from typing import Literal
@@ -48,10 +52,13 @@ app = FastAPI(
 cors_origins = os.getenv(
     "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
 ).split(",")
-
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+allowed_origins = sorted(
+    {o.strip() for o in cors_origins if o.strip()} | {FRONTEND_URL}
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in cors_origins if o.strip()],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -122,6 +129,52 @@ async def health() -> dict:
         "meta": manager.get_state_summary(),
         "telemetry": manager.engine.get_telemetry(),
     }
+@app.get("/api/auth/status")
+async def auth_status() -> dict:
+    try:
+        login_url = get_auth_url()
+    except Exception:
+        login_url = None
+    return {
+        "valid_today": is_token_valid_today(),
+        "login_url": login_url,
+        "market_open": is_nse_market_hours(),
+        "sync": sync_state,
+    }
+
+
+@app.get("/api/auth/callback")
+async def auth_callback(auth_code: str | None = None, s: str | None = None):
+    if not auth_code:
+        return RedirectResponse(url=f"{FRONTEND_URL}/?auth=missing_code")
+    try:
+        await asyncio.to_thread(exchange_auth_code, auth_code)
+        if is_nse_market_hours():
+            await manager.start(mode="live")
+        return RedirectResponse(url=f"{FRONTEND_URL}/?auth=ok")
+    except Exception as exc:
+        return RedirectResponse(url=f"{FRONTEND_URL}/?auth=error&msg={exc}")
+
+
+@app.post("/api/data/sync")
+async def sync_market_data(days: int = 3) -> dict:
+    if not is_token_valid_today():
+        raise HTTPException(
+            status_code=401,
+            detail="FYERS token expired for today. Click CONNECT FYERS first.",
+        )
+    if sync_state["running"]:
+        return {"ok": True, "status": "already_running", "sync": sync_state}
+
+    try:
+        summary = await asyncio.to_thread(
+            run_incremental_sync, list(manager.symbols), max(1, min(days, 85))
+        )
+        # Reload Parquet buffers into live engine immediately
+        await asyncio.to_thread(manager.engine.warmup_from_parquet)
+        return {"ok": True, "sync": summary}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/symbols")

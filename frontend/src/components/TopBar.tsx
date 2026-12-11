@@ -1,9 +1,17 @@
+import { useEffect, useState } from "react";
+import {
+  fetchAuthStatus,
+  triggerIncrementalSync,
+  type AuthStatus,
+} from "../lib/api";
+
 import type {
   EngineTelemetry,
   FeedMode,
   StreamMeta,
   WorkspaceTab,
 } from "../types/market";
+
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
@@ -37,6 +45,29 @@ export function TopBar({
   onSwitchMode,
 }: TopBarProps) {
   const mode = meta?.mode ?? "replay";
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+const [syncing, setSyncing] = useState(false);
+
+useEffect(() => {
+  fetchAuthStatus().then(setAuth);
+}, []);
+
+const handleConnectFyers = () => {
+  if (auth?.login_url) {
+    window.location.href = auth.login_url;
+  }
+};
+
+const handleSyncToday = async () => {
+  setSyncing(true);
+  const res = await triggerIncrementalSync(3);
+  if (!res.ok && res.error) {
+    alert(res.error);
+  }
+  const updated = await fetchAuthStatus();
+  setAuth(updated);
+  setSyncing(false);
+};
 
   return (
     <header className="h-12 shrink-0 border-b border-slate-800 bg-[#0d1320] px-4 flex items-center justify-between gap-4">
@@ -178,6 +209,26 @@ export function TopBar({
               {telemetry ? `${(telemetry.p99_us / 1000).toFixed(2)} ms` : "--"}
             </strong>
           </span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {auth && !auth.valid_today && auth.login_url ? (
+            <button
+              onClick={handleConnectFyers}
+              className="px-2 py-1 text-[11px] font-mono font-semibold rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 transition"
+            >
+              CONNECT FYERS
+            </button>
+          ) : (
+            <button
+              disabled={syncing || !auth?.valid_today}
+              onClick={handleSyncToday}
+              title="Merge latest 3 days of NSE candles into Parquet"
+              className="px-2 py-1 text-[11px] font-mono rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-sky-300 border border-slate-700 transition"
+            >
+              {syncing ? "SYNCING..." : "SYNC 3D"}
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-slate-950 border border-slate-800">

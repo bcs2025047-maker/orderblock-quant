@@ -154,3 +154,38 @@ export async function fetchJournalAnalytics(): Promise<JournalAnalytics> {
   const json = await res.json();
   return json.data as JournalAnalytics;
 }
+export interface AuthStatus {
+  valid_today: boolean;
+  login_url: string | null;
+  market_open: boolean;
+  sync: {
+    running: boolean;
+    completed: number;
+    total: number;
+    last_synced_at: string | null;
+    last_error: string | null;
+  };
+}
+
+export async function fetchAuthStatus(): Promise<AuthStatus | null> {
+  try {
+    const res = await fetch(`${API_BASE}/api/auth/status`);
+    if (!res.ok) return null;
+    return (await res.json()) as AuthStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function triggerIncrementalSync(
+  days = 3
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch(`${API_BASE}/api/data/sync?days=${days}`, {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Sync failed" }));
+    return { ok: false, error: err.detail || "Sync failed" };
+  }
+  return { ok: true };
+}
