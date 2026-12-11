@@ -7,10 +7,11 @@ from typing import Literal
 import duckdb
 from fastapi import WebSocket
 
+from app.config.fno_master import load_fno_universe
 from app.config.universe import DATA_DIR, INDICES, NIFTY_FNO_UNIVERSE
 from app.engine.quant_engine import QuantEngine
 from app.feeds.base import MarketFeedAdapter, MarketTick
-from app.feeds.fyers_feed import FyersFeedAdapter
+from app.feeds.hybrid_feed import HybridFyersFeedAdapter
 from app.feeds.replay_feed import ReplayFeedAdapter
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -19,7 +20,7 @@ FeedMode = Literal["replay", "live"]
 
 class StreamManager:
     """
-    Coordinates the active MarketFeedAdapter (FYERS Live or DuckDB Replay),
+    Coordinates the active MarketFeedAdapter (FYERS 2-Tier Hybrid Live or DuckDB Replay),
     feeds ticks into QuantEngine, and fans out real-time snapshots over WebSockets.
     """
 
@@ -34,7 +35,7 @@ class StreamManager:
         self.last_error: str | None = None
 
         self._feed: MarketFeedAdapter | None = None
-        self._queue: asyncio.Queue[MarketTick] = asyncio.Queue(maxsize=10000)
+        self._queue: asyncio.Queue[MarketTick] = asyncio.Queue(maxsize=25000)
         self._consumer_task: asyncio.Task | None = None
         self._broadcast_task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
@@ -43,6 +44,13 @@ class StreamManager:
         self._chart_clients: dict[str, set[WebSocket]] = {}
 
     def _discover_symbols(self) -> list[str]:
+        try:
+            master = load_fno_universe(auto_refresh=True)
+            if master.get("symbols"):
+                return list(master["symbols"])
+        except Exception:
+            pass
+
         glob_path = (DATA_DIR / "5m" / "*.parquet").as_posix()
         try:
             rows = duckdb.sql(
@@ -81,7 +89,7 @@ class StreamManager:
 
             self.symbols = self._discover_symbols()
             self.engine = QuantEngine(self.symbols)
-            self._queue = asyncio.Queue(maxsize=10000)
+            self._queue = asyncio.Queue(maxsize=25000)
             self.mode = mode
             self.replay_speed = speed
             self.last_error = None
@@ -98,13 +106,13 @@ class StreamManager:
                 day_start_ts = int(
                     datetime.strptime(target_date, "%Y-%m-%d").replace(tzinfo=IST).timestamp()
                 )
-                self.engine.warmup_from_parquet(before_ts=day_start_ts)
+                await asyncio.to_thread(self.engine.warmup_from_parquet, before_ts=day_start_ts)
                 self._feed = ReplayFeedAdapter(session_date=target_date, speed=speed)
             else:
                 self.session_date = datetime.now(IST).strftime("%Y-%m-%d")
-                self.engine.warmup_from_parquet(before_ts=None)
+                await asyncio.to_thread(self.engine.warmup_from_parquet, before_ts=None)
                 try:
-                    self._feed = FyersFeedAdapter()
+                    self._feed = HybridFyersFeedAdapter()
                 except Exception as exc:
                     self.status = "error"
                     self.last_error = f"FYERS auth failed: {exc}"
@@ -142,8 +150,8 @@ class StreamManager:
             while True:
                 tick = await self._queue.get()
                 self.engine.process_tick(tick)
-                # Drain burst up to 64 queued ticks per loop turn for high throughput
-                for _ in range(63):
+                # Drain burst up to 128 queued ticks per loop turn across 221 F&O stocks
+                for _ in range(127):
                     if self._queue.empty():
                         break
                     self.engine.process_tick(self._queue.get_nowait())
