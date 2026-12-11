@@ -8,6 +8,7 @@ import webbrowser
 
 from dotenv import load_dotenv
 from fyers_apiv3 import fyersModel
+from sqlalchemy import text
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 ENV_FILE = BACKEND_DIR / ".env"
@@ -38,20 +39,80 @@ def _last_630am_ist(now: datetime) -> datetime:
 
 
 def _extract_auth_code(raw_input: str) -> str:
-    text = raw_input.strip()
-    if "auth_code=" in text:
-        parsed = urlparse(text)
+    text_in = raw_input.strip()
+    if "auth_code=" in text_in:
+        parsed = urlparse(text_in)
         code = parse_qs(parsed.query).get("auth_code", [""])[0]
         if code:
             return code.strip()
-    return text
+    return text_in
+
+
+def _db_save_token(access_token: str, updated_at: str) -> None:
+    """Persist token to SQLAlchemy DB (Neon PostgreSQL in prod, SQLite locally)."""
+    try:
+        from app.journal.database import SessionLocal
+
+        with SessionLocal() as db:
+            db.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS fyers_tokens (
+                        id INTEGER PRIMARY KEY,
+                        access_token TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+            )
+            db.execute(text("DELETE FROM fyers_tokens WHERE id = 1"))
+            db.execute(
+                text(
+                    "INSERT INTO fyers_tokens (id, access_token, updated_at) "
+                    "VALUES (1, :tok, :ts)"
+                ),
+                {"tok": access_token, "ts": updated_at},
+            )
+            db.commit()
+    except Exception as exc:
+        print(f"[AUTH DB WARN] Could not save token to DB: {exc}")
+
+
+def _db_load_token() -> dict | None:
+    try:
+        from app.journal.database import SessionLocal
+
+        with SessionLocal() as db:
+            row = db.execute(
+                text("SELECT access_token, updated_at FROM fyers_tokens WHERE id = 1")
+            ).fetchone()
+            if row and row[0] and row[1]:
+                return {"access_token": row[0], "updated_at": row[1]}
+    except Exception:
+        return None
+    return None
+
+
+def _read_stored_token() -> dict | None:
+    # Prefer DB (survives Render restarts), fallback to local token.json
+    db_tok = _db_load_token()
+    if db_tok:
+        return db_tok
+    if TOKEN_FILE.exists():
+        try:
+            data = json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
+            if data.get("access_token") and data.get("updated_at"):
+                return data
+        except Exception:
+            return None
+    return None
 
 
 def _build_session() -> fyersModel.SessionModel:
     client_id, secret_key, redirect_uri = _get_credentials()
     if not client_id or not secret_key:
         raise RuntimeError(
-            "Set FYERS_CLIENT_ID, FYERS_SECRET_KEY, and FYERS_REDIRECT_URI in backend/.env."
+            "Set FYERS_CLIENT_ID, FYERS_SECRET_KEY, and FYERS_REDIRECT_URI in environment."
         )
     return fyersModel.SessionModel(
         client_id=client_id,
@@ -68,7 +129,7 @@ def get_auth_url() -> str:
 
 
 def exchange_auth_code(raw_code_or_url: str) -> dict:
-    """Exchange a FYERS auth_code for today's access_token and persist to token.json."""
+    """Exchange a FYERS auth_code for today's access_token and persist to DB + token.json."""
     auth_code = _extract_auth_code(raw_code_or_url)
     if not auth_code:
         raise RuntimeError("Empty auth_code provided.")
@@ -80,22 +141,26 @@ def exchange_auth_code(raw_code_or_url: str) -> dict:
         raise RuntimeError(f"FYERS token generation failed: {resp}")
 
     now = datetime.now(IST)
+    updated_iso = now.isoformat()
     payload = {
         "access_token": resp["access_token"],
-        "updated_at": now.isoformat(),
+        "updated_at": updated_iso,
         "date": now.strftime("%Y-%m-%d"),
     }
-    TOKEN_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    _db_save_token(payload["access_token"], updated_iso)
+    try:
+        TOKEN_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    except Exception:
+        pass
     return payload
 
 
 def is_token_valid_today() -> bool:
-    if not TOKEN_FILE.exists():
+    data = _read_stored_token()
+    if not data:
         return False
     try:
-        data = json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
-        if not data.get("access_token") or not data.get("updated_at"):
-            return False
         updated_at = datetime.fromisoformat(data["updated_at"])
         if updated_at.tzinfo is None:
             updated_at = updated_at.replace(tzinfo=IST)
@@ -109,25 +174,25 @@ def ensure_valid_token() -> str:
     if not is_token_valid_today():
         raise RuntimeError(
             "FYERS token expired (daily 06:30 AM IST SEBI reset). "
-            "Re-authenticate via `python -m app.feeds.fyers_auth` or the UI login button."
+            "Re-authenticate via CONNECT FYERS or `python -m app.feeds.fyers_auth`."
         )
-    data = json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
+    data = _read_stored_token()
+    assert data is not None
     return data["access_token"]
 
 
 def load_access_token() -> tuple[str, str]:
     client_id, _, _ = _get_credentials()
     if not client_id:
-        raise RuntimeError("FYERS_CLIENT_ID missing in backend/.env.")
+        raise RuntimeError("FYERS_CLIENT_ID missing in environment.")
     return client_id, ensure_valid_token()
 
+
 def get_fyers_client() -> fyersModel.FyersModel:
-    client_id, _, _ = _get_credentials()
-    if not client_id:
-        raise RuntimeError("FYERS_CLIENT_ID missing in backend/.env.")
+    client_id, token = load_access_token()
     return fyersModel.FyersModel(
         client_id=client_id,
-        token=ensure_valid_token(),
+        token=token,
         is_async=False,
         log_path="",
     )
@@ -147,7 +212,7 @@ def authenticate() -> str:
     payload = exchange_auth_code(raw)
     profile = get_fyers_client().get_profile()
     name = profile.get("data", {}).get("name", "Unknown")
-    print(f"[AUTH OK] Logged in as {name} | Saved to {TOKEN_FILE.name}")
+    print(f"[AUTH OK] Logged in as {name} | Saved to DB & {TOKEN_FILE.name}")
     return payload["access_token"]
 
 

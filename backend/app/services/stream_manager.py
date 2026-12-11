@@ -1,4 +1,5 @@
 import asyncio
+import os
 from datetime import datetime, timedelta, timezone
 import json
 import time
@@ -27,7 +28,9 @@ class StreamManager:
     def __init__(self) -> None:
         self.symbols: list[str] = self._discover_symbols()
         self.engine: QuantEngine = QuantEngine(self.symbols)
-
+        self._broadcast_interval: float = max(
+    0.25, float(os.getenv("BROADCAST_INTERVAL", "0.25"))
+)
         self.mode: FeedMode = "replay"
         self.session_date: str | None = None
         self.replay_speed: float = 30.0
@@ -162,7 +165,7 @@ class StreamManager:
         """Push leaderboard + active chart snapshots at 4 Hz (250 ms)."""
         try:
             while True:
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(self._broadcast_interval)
 
                 if self._scanner_clients:
                     payload = json.dumps(
