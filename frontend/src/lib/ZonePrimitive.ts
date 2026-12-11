@@ -53,14 +53,15 @@ class ZonePaneRenderer implements ISeriesPrimitivePaneRenderer {
         const yLow = this._series!.priceToCoordinate(zone.low);
         if (yHigh === null || yLow === null) continue;
 
-        let xStart = timeScale.timeToCoordinate(zone.startTime);
+       let xStart: number | null = timeScale.timeToCoordinate(zone.startTime);
+
         if (xStart === null) {
           // If the zone started before the left edge of the visible window, anchor at x = 0
           if (
             visibleRange &&
             Number(zone.startTime) <= Number(visibleRange.from)
           ) {
-            xStart = 0 as typeof xStart;
+            xStart = 0 ;
           } else {
             continue;
           }
