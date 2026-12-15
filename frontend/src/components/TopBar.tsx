@@ -58,15 +58,25 @@ const handleConnectFyers = () => {
   }
 };
 
+useEffect(() => {
+  const poll = () => fetchAuthStatus().then(setAuth);
+  poll();
+  const id = window.setInterval(poll, 8000);
+  return () => window.clearInterval(id);
+}, []);
+
 const handleSyncToday = async () => {
   setSyncing(true);
-  const res = await triggerIncrementalSync(3);
-  if (!res.ok && res.error) {
-    alert(res.error);
+  try {
+    const res = await triggerIncrementalSync(3);
+    if (!res.ok && res.error) alert(res.error);
+  } catch (err) {
+    console.error("Sync request timed out:", err);
+  } finally {
+    const updated = await fetchAuthStatus();
+    if (updated) setAuth(updated);
+    setSyncing(false);
   }
-  const updated = await fetchAuthStatus();
-  setAuth(updated);
-  setSyncing(false);
 };
 
   return (
@@ -100,6 +110,16 @@ const handleSyncToday = async () => {
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
+            <button
+  onClick={() => onTabChange("moneyflow")}
+  className={`px-2.5 py-1 text-xs font-mono rounded transition ${
+    activeTab === "moneyflow"
+      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+      : "text-slate-400 hover:text-slate-200"
+  }`}
+>
+  MONEY FLOW
+</button>
             BACKTEST LAB
           </button>
           <button
@@ -114,7 +134,7 @@ const handleSyncToday = async () => {
           </button>
         </div>
 
-        {activeTab === "terminal" && (
+        {(activeTab === "terminal" || activeTab === "moneyflow") && (
           <>
             <div className="h-5 w-px bg-slate-800 hidden sm:block" />
 
@@ -226,7 +246,9 @@ const handleSyncToday = async () => {
               title="Merge latest 3 days of NSE candles into Parquet"
               className="px-2 py-1 text-[11px] font-mono rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-sky-300 border border-slate-700 transition"
             >
-              {syncing ? "SYNCING..." : "SYNC 3D"}
+             {syncing || auth?.sync?.running
+  ? `SYNC ${auth?.sync?.completed ?? 0}/${auth?.sync?.total ?? 0}`
+  : "SYNC 3D"}
             </button>
           )}
         </div>

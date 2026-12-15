@@ -6,6 +6,7 @@ import type {
   JournalAnalytics,
   JournalTrade,
   PositionSizeResult,
+  MoneyFlowSnapshot
 } from "../types/market";
 
 export const API_BASE =
@@ -188,4 +189,15 @@ export async function triggerIncrementalSync(
     return { ok: false, error: err.detail || "Sync failed" };
   }
   return { ok: true };
+}
+
+export async function fetchMoneyFlow(): Promise<MoneyFlowSnapshot | null> {
+  try {
+    const res = await fetch(`${API_BASE}/api/moneyflow`);
+    if (!res.ok) return null;
+    const json = await res.json();
+    return (json.data ?? null) as MoneyFlowSnapshot | null;
+  } catch {
+    return null;
+  }
 }

@@ -1,7 +1,7 @@
 
 import asyncio
 from fastapi.responses import RedirectResponse
-
+from app.engine.moneyflow import moneyflow_analyzer
 from app.data.sync_service import is_nse_market_hours, run_incremental_sync, sync_state
 from app.feeds.fyers_auth import exchange_auth_code, get_auth_url, is_token_valid_today
 from contextlib import asynccontextmanager
@@ -194,6 +194,12 @@ async def get_leaderboard() -> dict:
         "data": manager.engine.get_leaderboard(),
     }
 
+@app.get("/api/moneyflow")
+async def get_moneyflow() -> dict:
+    return {
+        "meta": manager.get_state_summary(),
+        "data": await asyncio.to_thread(moneyflow_analyzer.compute, manager.engine),
+    }
 
 @app.get("/api/chart/{symbol:path}")
 async def get_chart_snapshot(symbol: str, max_bars: int = 180) -> dict:
@@ -317,3 +323,24 @@ async def ws_chart(websocket: WebSocket, symbol: str) -> None:
         manager.unregister_chart(symbol, websocket)
     except Exception:
         manager.unregister_chart(symbol, websocket)
+
+@app.websocket("/ws/moneyflow")
+async def ws_moneyflow(websocket: WebSocket) -> None:
+    await websocket.accept()
+    try:
+        while True:
+            data = await asyncio.to_thread(moneyflow_analyzer.compute, manager.engine)
+            await websocket.send_json(
+                {
+                    "type": "moneyflow",
+                    "meta": manager.get_state_summary(),
+                    "data": data,
+                }
+            )
+            await asyncio.sleep(2.0)
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        return
+    
+            

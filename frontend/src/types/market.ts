@@ -117,7 +117,7 @@ export interface ChartLayerToggles {
   vwap: boolean;
 }
 
-export type WorkspaceTab = "terminal" | "backtest" | "journal";
+export type WorkspaceTab = "terminal" | "moneyflow" | "backtest" | "journal";
 
 export interface BacktestConfig {
   equities_only: boolean;
@@ -305,4 +305,68 @@ export interface JournalDraft {
   regime: string;
   setup_tags: string[];
   notes: string;
+}
+
+export interface MoneyFlowBreadth {
+  total: number;
+  advances: number;
+  declines: number;
+  flat: number;
+  bullish_regime: number;
+  bearish_regime: number;
+  choppy_regime: number;
+  net_flow_cr: number;
+  total_turnover_cr: number;
+  avg_rvol: number;
+  sentiment_score: number;
+  sentiment_label: string;
+}
+
+export interface MoneyFlowSector {
+  sector: string;
+  net_flow_cr: number;
+  flow_delta_cr: number;
+  turnover_cr: number;
+  avg_strength: number;
+  avg_change_pct: number;
+  avg_rvol: number;
+  advances: number;
+  declines: number;
+  total: number;
+  bull_pct: number;
+  top_gainer: string;
+  top_loser: string;
+  rank: number;
+  rank_delta: number;
+}
+
+export interface MoneyFlowStock {
+  symbol: string;
+  short: string;
+  sector: string;
+  ltp: number;
+  change_pct: number;
+  net_flow_cr: number;
+  turnover_cr: number;
+  strength: number;
+  score: number;
+  signed_score: number;
+  rvol: number;
+  vwap_dist_atr: number;
+  regime: "BULLISH" | "BEARISH" | "CHOPPY";
+  oi_signal: string;
+  mtf_confluence: boolean;
+  latest_sweep: string | null;
+  active_ob_count: number;
+  rank: number;
+  rank_delta: number;
+}
+
+export interface MoneyFlowSnapshot {
+  breadth: MoneyFlowBreadth;
+  sectors: MoneyFlowSector[];
+  inflows: MoneyFlowStock[];
+  outflows: MoneyFlowStock[];
+  all_stocks: MoneyFlowStock[];
+  updated_ts: number;
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { BacktestLab } from "./components/BacktestLab";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { JournalWorkspace } from "./components/JournalWorkspace";
+import { MoneyFlowWorkspace } from "./components/MoneyFlowWorkspace";
 import { QuantChart } from "./components/QuantChart";
 import { ScannerPanel } from "./components/ScannerPanel";
 import { TopBar } from "./components/TopBar";
@@ -135,6 +136,11 @@ export default function App() {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const handleSelectFromMoneyFlow = useCallback((symbol: string) => {
+    setSelectedSymbol(symbol);
+    setActiveTab("terminal");
+  }, []);
+
   const handleLogSetup = useCallback((draft: JournalDraft) => {
     setJournalDraft(draft);
     setActiveTab("journal");
@@ -179,6 +185,8 @@ export default function App() {
             onLogSetup={handleLogSetup}
           />
         </main>
+      ) : activeTab === "moneyflow" ? (
+        <MoneyFlowWorkspace onSelectSymbol={handleSelectFromMoneyFlow} />
       ) : activeTab === "backtest" ? (
         <BacktestLab />
       ) : (
