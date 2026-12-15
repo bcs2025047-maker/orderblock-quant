@@ -11,11 +11,62 @@ import {
 } from "lightweight-charts";
 import { IST_OFFSET_SEC, shortSymbol } from "../lib/api";
 import { ZonePrimitive, type CanvasZone } from "../lib/ZonePrimitive";
-import type { ChartLayerToggles, ChartSnapshot } from "../types/market";
+import type {
+  CandleBar,
+  ChartLayerToggles,
+  ChartSnapshot,
+} from "../types/market";
+
 interface QuantChartProps {
   snapshot: ChartSnapshot | null;
   layers: ChartLayerToggles;
   onToggleLayer: (key: keyof ChartLayerToggles) => void;
+}
+
+function sanitizeCandles(candles: CandleBar[] | null | undefined): CandleBar[] {
+  if (!Array.isArray(candles) || candles.length === 0) return [];
+
+  const byTime = new Map<number, CandleBar>();
+  for (const c of candles) {
+    if (
+      !c ||
+      typeof c.time !== "number" ||
+      !Number.isFinite(c.time) ||
+      typeof c.open !== "number" ||
+      !Number.isFinite(c.open) ||
+      typeof c.high !== "number" ||
+      !Number.isFinite(c.high) ||
+      typeof c.low !== "number" ||
+      !Number.isFinite(c.low) ||
+      typeof c.close !== "number" ||
+      !Number.isFinite(c.close) ||
+      c.open <= 0 ||
+      c.high <= 0 ||
+      c.low <= 0 ||
+      c.close <= 0
+    ) {
+      continue;
+    }
+
+    const t = Math.floor(c.time);
+    const high = Math.max(c.open, c.high, c.low, c.close);
+    const low = Math.min(c.open, c.high, c.low, c.close);
+    const volume =
+      typeof c.volume === "number" && Number.isFinite(c.volume) && c.volume >= 0
+        ? c.volume
+        : 0;
+
+    byTime.set(t, {
+      time: t,
+      open: c.open,
+      high,
+      low,
+      close: c.close,
+      volume,
+    });
+  }
+
+  return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
 }
 
 export function QuantChart({
@@ -29,7 +80,7 @@ export function QuantChart({
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const zonePrimitiveRef = useRef<ZonePrimitive | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
-  const lastSymbolRef = useRef<string | null>(null);
+  const lastFittedSymbolRef = useRef<string | null>(null);
 
   // Initialize Lightweight Charts instance once
   useEffect(() => {
@@ -92,7 +143,10 @@ export function QuantChart({
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
-        chart.applyOptions({ width: Math.floor(width), height: Math.floor(height) });
+        chart.applyOptions({
+          width: Math.floor(width),
+          height: Math.floor(height),
+        });
       }
     });
     resizeObserver.observe(el);
@@ -105,6 +159,7 @@ export function QuantChart({
       volumeSeriesRef.current = null;
       zonePrimitiveRef.current = null;
       priceLinesRef.current = [];
+      lastFittedSymbolRef.current = null;
     };
   }, []);
 
@@ -119,7 +174,9 @@ export function QuantChart({
       return;
     }
 
-    const candles = snapshot.candles.map((c) => ({
+    const cleanCandles = sanitizeCandles(snapshot.candles);
+
+    const candles = cleanCandles.map((c) => ({
       time: (c.time + IST_OFFSET_SEC) as UTCTimestamp,
       open: c.open,
       high: c.high,
@@ -127,32 +184,55 @@ export function QuantChart({
       close: c.close,
     }));
 
-    const volumes = snapshot.candles.map((c) => ({
+    const volumes = cleanCandles.map((c) => ({
       time: (c.time + IST_OFFSET_SEC) as UTCTimestamp,
       value: c.volume,
-      color: c.close >= c.open ? "rgba(16, 185, 129, 0.25)" : "rgba(244, 63, 94, 0.25)",
+      color:
+        c.close >= c.open
+          ? "rgba(16, 185, 129, 0.25)"
+          : "rgba(244, 63, 94, 0.25)",
     }));
 
-    candleSeries.setData(candles);
-    volumeSeries.setData(volumes);
+    try {
+      candleSeries.setData(candles);
+      volumeSeries.setData(volumes);
+    } catch (err) {
+      console.error("Chart series setData failed:", err);
+      return;
+    }
 
-    // Fit content automatically when switching to a new symbol
-    if (lastSymbolRef.current !== snapshot.symbol) {
-      lastSymbolRef.current = snapshot.symbol;
+    // Fit content automatically only after valid candles arrive for this symbol
+    if (
+      cleanCandles.length > 0 &&
+      lastFittedSymbolRef.current !== snapshot.symbol
+    ) {
+      lastFittedSymbolRef.current = snapshot.symbol;
       chart.timeScale().fitContent();
     }
 
-    // Build Order Block + HTF + FVG canvas boxes
+    // Build Order Block + HTF + FVG canvas boxes (deduplicated & validated)
     const zones: CanvasZone[] = [];
+    const seenZoneKeys = new Set<string>();
 
     if (layers.obHtf) {
-      for (const ob of snapshot.order_blocks_htf) {
-        if (ob.status === "MITIGATED") continue;
+      for (const ob of snapshot.order_blocks_htf ?? []) {
+        if (
+          ob.status === "MITIGATED" ||
+          !Number.isFinite(ob.origin_ts) ||
+          !Number.isFinite(ob.zone_low) ||
+          !Number.isFinite(ob.zone_high)
+        ) {
+          continue;
+        }
+        const key = `htf:${ob.timeframe}:${ob.direction}:${ob.origin_ts}:${ob.zone_low}:${ob.zone_high}`;
+        if (seenZoneKeys.has(key)) continue;
+        seenZoneKeys.add(key);
+
         const isBull = ob.direction === "BULLISH";
         zones.push({
-          startTime: (ob.origin_ts + IST_OFFSET_SEC) as UTCTimestamp,
-          low: ob.zone_low,
-          high: ob.zone_high,
+          startTime: (Math.floor(ob.origin_ts) + IST_OFFSET_SEC) as UTCTimestamp,
+          low: Math.min(ob.zone_low, ob.zone_high),
+          high: Math.max(ob.zone_low, ob.zone_high),
           fillColor: isBull
             ? "rgba(56, 189, 248, 0.08)"
             : "rgba(192, 132, 252, 0.08)",
@@ -167,13 +247,24 @@ export function QuantChart({
     }
 
     if (layers.fvg) {
-      for (const fvg of snapshot.fvgs_5m) {
-        if (fvg.mitigated) continue;
+      for (const fvg of snapshot.fvgs_5m ?? []) {
+        if (
+          fvg.mitigated ||
+          !Number.isFinite(fvg.timestamp) ||
+          !Number.isFinite(fvg.low) ||
+          !Number.isFinite(fvg.high)
+        ) {
+          continue;
+        }
+        const key = `fvg:${fvg.direction}:${fvg.timestamp}:${fvg.low}:${fvg.high}`;
+        if (seenZoneKeys.has(key)) continue;
+        seenZoneKeys.add(key);
+
         const isBull = fvg.direction === "BULLISH";
         zones.push({
-          startTime: (fvg.timestamp + IST_OFFSET_SEC) as UTCTimestamp,
-          low: fvg.low,
-          high: fvg.high,
+          startTime: (Math.floor(fvg.timestamp) + IST_OFFSET_SEC) as UTCTimestamp,
+          low: Math.min(fvg.low, fvg.high),
+          high: Math.max(fvg.low, fvg.high),
           fillColor: isBull
             ? "rgba(16, 185, 129, 0.09)"
             : "rgba(244, 63, 94, 0.09)",
@@ -188,16 +279,27 @@ export function QuantChart({
     }
 
     if (layers.ob5m) {
-      for (const ob of snapshot.order_blocks_5m) {
-        if (ob.status === "MITIGATED") continue;
+      for (const ob of snapshot.order_blocks_5m ?? []) {
+        if (
+          ob.status === "MITIGATED" ||
+          !Number.isFinite(ob.origin_ts) ||
+          !Number.isFinite(ob.zone_low) ||
+          !Number.isFinite(ob.zone_high)
+        ) {
+          continue;
+        }
+        const key = `5m:${ob.direction}:${ob.origin_ts}:${ob.zone_low}:${ob.zone_high}`;
+        if (seenZoneKeys.has(key)) continue;
+        seenZoneKeys.add(key);
+
         const isBreaker = ob.status === "BREAKER";
         const isBull = ob.direction === "BULLISH";
-        const hasMtf = ob.confluence_parents.length > 0;
+        const hasMtf = (ob.confluence_parents?.length ?? 0) > 0;
 
         zones.push({
-          startTime: (ob.origin_ts + IST_OFFSET_SEC) as UTCTimestamp,
-          low: ob.zone_low,
-          high: ob.zone_high,
+          startTime: (Math.floor(ob.origin_ts) + IST_OFFSET_SEC) as UTCTimestamp,
+          low: Math.min(ob.zone_low, ob.zone_high),
+          high: Math.max(ob.zone_low, ob.zone_high),
           fillColor: isBreaker
             ? "rgba(245, 158, 11, 0.16)"
             : isBull
@@ -209,7 +311,9 @@ export function QuantChart({
             ? "rgba(16, 185, 129, 0.75)"
             : "rgba(244, 63, 94, 0.75)",
           dashed: isBreaker,
-          label: `${isBull ? "BULL" : "BEAR"} OB | ${ob.status}${hasMtf ? " | MTF" : ""}`,
+          label: `${isBull ? "BULL" : "BEAR"} OB | ${ob.status}${
+            hasMtf ? " | MTF" : ""
+          }`,
           labelColor: isBreaker ? "#fcd34d" : isBull ? "#6ee7b7" : "#fda4af",
         });
       }
@@ -224,7 +328,8 @@ export function QuantChart({
     priceLinesRef.current = [];
 
     if (layers.liquidity) {
-      for (const pool of snapshot.liquidity_pools) {
+      for (const pool of snapshot.liquidity_pools ?? []) {
+        if (!Number.isFinite(pool.price) || pool.price <= 0) continue;
         const isBuySide = pool.side === "BUY_SIDE";
         const line = candleSeries.createPriceLine({
           price: pool.price,
@@ -238,7 +343,12 @@ export function QuantChart({
       }
     }
 
-    if (layers.vwap && snapshot.xray && snapshot.xray.vwap > 0) {
+    if (
+      layers.vwap &&
+      snapshot.xray &&
+      Number.isFinite(snapshot.xray.vwap) &&
+      snapshot.xray.vwap > 0
+    ) {
       const vwapLine = candleSeries.createPriceLine({
         price: snapshot.xray.vwap,
         color: "#e2e8f0",
