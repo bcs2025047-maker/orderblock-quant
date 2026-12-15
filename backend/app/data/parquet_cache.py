@@ -11,9 +11,9 @@ from sqlalchemy import Column, DateTime, Integer, LargeBinary, MetaData, String,
 
 from app.journal.database import SessionLocal
 
-DEFAULT_DATA_DIR = Path(
-    os.getenv("DATA_DIR", str(Path(__file__).resolve().parents[2] / "data"))
-)
+from app.config.universe import DATA_DIR
+
+DEFAULT_DATA_DIR = DATA_DIR
 MAX_SNAPSHOT_BYTES = 45 * 1024 * 1024  # 45 MB safety cap
 
 _metadata = MetaData()
