@@ -1,24 +1,26 @@
-
 import asyncio
-from fastapi.responses import RedirectResponse
-from app.engine.moneyflow import moneyflow_analyzer
-from app.data.sync_service import is_nse_market_hours, run_incremental_sync, sync_state
-from app.feeds.fyers_auth import exchange_auth_code, get_auth_url, is_token_valid_today
 from contextlib import asynccontextmanager
+import gc
 import os
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.backtest.simulator import BacktestConfig, run_walk_forward_backtest
+from app.data.parquet_cache import restore_parquet_snapshot, save_parquet_snapshot
+from app.data.sync_service import is_nse_market_hours, run_incremental_sync, sync_state
+from app.engine.moneyflow import moneyflow_analyzer
+from app.feeds.fyers_auth import exchange_auth_code, get_auth_url, is_token_valid_today
 from app.journal import service as journal_service
 from app.journal.database import SessionLocal, init_db
 from app.services.stream_manager import StreamManager
 
 manager = StreamManager()
+_sync_task: asyncio.Task | None = None
 
 
 def get_db():
@@ -29,12 +31,37 @@ def get_db():
         db.close()
 
 
+async def _run_sync_background(days: int) -> None:
+    try:
+        await asyncio.to_thread(
+            run_incremental_sync, list(manager.symbols), max(1, min(days, 85))
+        )
+        await asyncio.to_thread(manager.engine.warmup_from_parquet)
+        saved = await asyncio.to_thread(save_parquet_snapshot)
+        print(f"[SYNC CACHE] {saved}")
+    except Exception as exc:
+        sync_state["last_error"] = str(exc)
+        print(f"[SYNC ERROR] {exc}")
+    finally:
+        gc.collect()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    default_mode = os.getenv("DEFAULT_FEED_MODE", "replay")
-    if default_mode not in ("replay", "live"):
-        default_mode = "replay"
+    try:
+        res = await asyncio.to_thread(restore_parquet_snapshot)
+        print(f"[STARTUP CACHE] {res}")
+    except Exception as exc:
+        print(f"[STARTUP CACHE WARN] {exc}")
+
+    if is_nse_market_hours() and is_token_valid_today():
+        default_mode = "live"
+    else:
+        default_mode = os.getenv("DEFAULT_FEED_MODE", "replay")
+        if default_mode not in ("replay", "live"):
+            default_mode = "replay"
+
     try:
         await manager.start(mode=default_mode, speed=30.0)
     except Exception as exc:
@@ -124,11 +151,9 @@ class CloseTradeRequest(BaseModel):
 
 @app.get("/api/health")
 async def health() -> dict:
-    return {
-        "ok": True,
-        "meta": manager.get_state_summary(),
-        "telemetry": manager.engine.get_telemetry(),
-    }
+    return {"ok": True}
+
+
 @app.get("/api/auth/status")
 async def auth_status() -> dict:
     try:
@@ -158,23 +183,17 @@ async def auth_callback(auth_code: str | None = None, s: str | None = None):
 
 @app.post("/api/data/sync")
 async def sync_market_data(days: int = 3) -> dict:
+    global _sync_task
     if not is_token_valid_today():
         raise HTTPException(
             status_code=401,
             detail="FYERS token expired for today. Click CONNECT FYERS first.",
         )
-    if sync_state["running"]:
+    if sync_state["running"] or (_sync_task is not None and not _sync_task.done()):
         return {"ok": True, "status": "already_running", "sync": sync_state}
 
-    try:
-        summary = await asyncio.to_thread(
-            run_incremental_sync, list(manager.symbols), max(1, min(days, 85))
-        )
-        # Reload Parquet buffers into live engine immediately
-        await asyncio.to_thread(manager.engine.warmup_from_parquet)
-        return {"ok": True, "sync": summary}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_task = asyncio.create_task(_run_sync_background(days))
+    return {"ok": True, "status": "started", "sync": sync_state}
 
 
 @app.get("/api/symbols")
@@ -194,12 +213,14 @@ async def get_leaderboard() -> dict:
         "data": manager.engine.get_leaderboard(),
     }
 
+
 @app.get("/api/moneyflow")
 async def get_moneyflow() -> dict:
     return {
         "meta": manager.get_state_summary(),
         "data": await asyncio.to_thread(moneyflow_analyzer.compute, manager.engine),
     }
+
 
 @app.get("/api/chart/{symbol:path}")
 async def get_chart_snapshot(symbol: str, max_bars: int = 180) -> dict:
@@ -238,18 +259,25 @@ async def run_backtest(req: BacktestRequest) -> dict:
 @app.post("/api/journal/position-size")
 def calc_position_size(req: PositionSizeRequest) -> dict:
     try:
-        return {"ok": True, "data": journal_service.calculate_position_size(**req.model_dump())}
+        return {
+            "ok": True,
+            "data": journal_service.calculate_position_size(**req.model_dump()),
+        }
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/journal/trades")
-def get_journal_trades(status: str | None = None, db: Session = Depends(get_db)) -> dict:
+def get_journal_trades(
+    status: str | None = None, db: Session = Depends(get_db)
+) -> dict:
     return {"ok": True, "data": journal_service.list_trades(db, status=status)}
 
 
 @app.post("/api/journal/trades")
-def create_journal_trade(req: CreateTradeRequest, db: Session = Depends(get_db)) -> dict:
+def create_journal_trade(
+    req: CreateTradeRequest, db: Session = Depends(get_db)
+) -> dict:
     try:
         row = journal_service.create_trade(db, req.model_dump())
         return {"ok": True, "data": row}
@@ -324,6 +352,7 @@ async def ws_chart(websocket: WebSocket, symbol: str) -> None:
     except Exception:
         manager.unregister_chart(symbol, websocket)
 
+
 @app.websocket("/ws/moneyflow")
 async def ws_moneyflow(websocket: WebSocket) -> None:
     await websocket.accept()
@@ -342,5 +371,3 @@ async def ws_moneyflow(websocket: WebSocket) -> None:
         return
     except Exception:
         return
-    
-            
