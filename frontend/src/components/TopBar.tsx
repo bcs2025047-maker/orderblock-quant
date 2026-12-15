@@ -90,7 +90,7 @@ const handleSyncToday = async () => {
           </span>
         </div>
 
-        {/* Workspace Switcher */}
+       {/* Workspace Switcher */}
         <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800 shrink-0">
           <button
             onClick={() => onTabChange("terminal")}
@@ -103,6 +103,16 @@ const handleSyncToday = async () => {
             LIVE TERMINAL
           </button>
           <button
+            onClick={() => onTabChange("moneyflow")}
+            className={`px-2.5 py-1 text-xs font-mono rounded transition ${
+              activeTab === "moneyflow"
+                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            MONEY FLOW
+          </button>
+          <button
             onClick={() => onTabChange("backtest")}
             className={`px-2.5 py-1 text-xs font-mono rounded transition ${
               activeTab === "backtest"
@@ -110,16 +120,6 @@ const handleSyncToday = async () => {
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            <button
-  onClick={() => onTabChange("moneyflow")}
-  className={`px-2.5 py-1 text-xs font-mono rounded transition ${
-    activeTab === "moneyflow"
-      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-      : "text-slate-400 hover:text-slate-200"
-  }`}
->
-  MONEY FLOW
-</button>
             BACKTEST LAB
           </button>
           <button
