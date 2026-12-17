@@ -4,14 +4,12 @@ import {
   triggerIncrementalSync,
   type AuthStatus,
 } from "../lib/api";
-
 import type {
   EngineTelemetry,
   FeedMode,
   StreamMeta,
   WorkspaceTab,
 } from "../types/market";
-
 
 interface TopBarProps {
   activeTab: WorkspaceTab;
@@ -46,38 +44,43 @@ export function TopBar({
 }: TopBarProps) {
   const mode = meta?.mode ?? "replay";
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-const [syncing, setSyncing] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
-useEffect(() => {
-  fetchAuthStatus().then(setAuth);
-}, []);
+  useEffect(() => {
+    const poll = () => {
+      fetchAuthStatus().then(setAuth).catch(() => {});
+    };
+    poll();
+    const id = window.setInterval(poll, 8000);
+    return () => window.clearInterval(id);
+  }, []);
 
-const handleConnectFyers = () => {
-  if (auth?.login_url) {
-    window.location.href = auth.login_url;
-  }
-};
+  const handleConnectFyers = () => {
+    if (auth?.login_url) {
+      window.location.href = auth.login_url;
+    }
+  };
 
-useEffect(() => {
-  const poll = () => fetchAuthStatus().then(setAuth);
-  poll();
-  const id = window.setInterval(poll, 8000);
-  return () => window.clearInterval(id);
-}, []);
+  const handleSyncToday = async () => {
+    if (syncing || auth?.sync?.running) return;
+    setSyncing(true);
+    try {
+      const res = await triggerIncrementalSync(3);
+      if (!res.ok && res.error) alert(res.error);
+    } catch (err) {
+      console.error("Sync request timed out:", err);
+    } finally {
+      const updated = await fetchAuthStatus().catch(() => null);
+      if (updated) setAuth(updated);
+      setSyncing(false);
+    }
+  };
 
-const handleSyncToday = async () => {
-  setSyncing(true);
-  try {
-    const res = await triggerIncrementalSync(3);
-    if (!res.ok && res.error) alert(res.error);
-  } catch (err) {
-    console.error("Sync request timed out:", err);
-  } finally {
-    const updated = await fetchAuthStatus();
-    if (updated) setAuth(updated);
-    setSyncing(false);
-  }
-};
+  const isSyncRunning = syncing || Boolean(auth?.sync?.running);
+  const showFeedControls =
+    activeTab === "terminal" ||
+    activeTab === "funnel" ||
+    activeTab === "moneyflow";
 
   return (
     <header className="h-12 shrink-0 border-b border-slate-800 bg-[#0d1320] px-4 flex items-center justify-between gap-4">
@@ -90,7 +93,7 @@ const handleSyncToday = async () => {
           </span>
         </div>
 
-       {/* Workspace Switcher */}
+        {/* Workspace Switcher */}
         <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded border border-slate-800 shrink-0">
           <button
             onClick={() => onTabChange("terminal")}
@@ -101,6 +104,16 @@ const handleSyncToday = async () => {
             }`}
           >
             LIVE TERMINAL
+          </button>
+          <button
+            onClick={() => onTabChange("funnel")}
+            className={`px-2.5 py-1 text-xs font-mono rounded transition ${
+              activeTab === "funnel"
+                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            TOP PICKS
           </button>
           <button
             onClick={() => onTabChange("moneyflow")}
@@ -134,7 +147,7 @@ const handleSyncToday = async () => {
           </button>
         </div>
 
-        {(activeTab === "terminal" || activeTab === "moneyflow") && (
+        {showFeedControls && (
           <>
             <div className="h-5 w-px bg-slate-800 hidden sm:block" />
 
@@ -241,14 +254,17 @@ const handleSyncToday = async () => {
             </button>
           ) : (
             <button
-              disabled={syncing || !auth?.valid_today}
+              disabled={isSyncRunning || !auth?.valid_today}
               onClick={handleSyncToday}
-              title="Merge latest 3 days of NSE candles into Parquet"
+              title={
+                auth?.sync?.last_error ??
+                "Merge latest 3 days of NSE candles into Parquet"
+              }
               className="px-2 py-1 text-[11px] font-mono rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-sky-300 border border-slate-700 transition"
             >
-             {syncing || auth?.sync?.running
-  ? `SYNC ${auth?.sync?.completed ?? 0}/${auth?.sync?.total ?? 0}`
-  : "SYNC 3D"}
+              {isSyncRunning
+                ? `SYNC ${auth?.sync?.completed ?? 0}/${auth?.sync?.total ?? 0}`
+                : "SYNC 3D"}
             </button>
           )}
         </div>

@@ -8,6 +8,20 @@ import type {
   PositionSizeResult,
   MoneyFlowSnapshot
 } from "../types/market";
+import type { FunnelData } from "../types/market";
+
+export async function fetchFunnel(): Promise<FunnelData> {
+  const res = await fetch(`${API_BASE}/api/funnel`);
+  if (!res.ok) {
+    throw new Error(`Funnel HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  return json.data as FunnelData;
+}
+
+export function getFunnelWsUrl(): string {
+  return `${WS_BASE}/ws/funnel`;
+}
 
 export const API_BASE =
   import.meta.env.VITE_API_BASE || "http://localhost:8000";

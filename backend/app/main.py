@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import gc
 import os
+from app.engine.funnel import funnel_analyzer
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -220,6 +221,14 @@ async def get_moneyflow() -> dict:
         "meta": manager.get_state_summary(),
         "data": await asyncio.to_thread(moneyflow_analyzer.compute, manager.engine),
     }
+@app.get("/api/funnel")
+async def get_funnel() -> dict:
+    return {
+        "meta": manager.get_state_summary(),
+        "data": await asyncio.to_thread(funnel_analyzer.compute, manager.engine),
+    }
+
+
 
 
 @app.get("/api/chart/{symbol:path}")
@@ -367,6 +376,24 @@ async def ws_moneyflow(websocket: WebSocket) -> None:
                 }
             )
             await asyncio.sleep(2.0)
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        return
+@app.websocket("/ws/funnel")
+async def ws_funnel(websocket: WebSocket) -> None:
+    await websocket.accept()
+    try:
+        while True:
+            data = await asyncio.to_thread(funnel_analyzer.compute, manager.engine)
+            await websocket.send_json(
+                {
+                    "type": "funnel",
+                    "meta": manager.get_state_summary(),
+                    "data": data,
+                }
+            )
+            await asyncio.sleep(2.5)
     except WebSocketDisconnect:
         return
     except Exception:

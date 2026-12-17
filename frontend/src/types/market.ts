@@ -117,7 +117,7 @@ export interface ChartLayerToggles {
   vwap: boolean;
 }
 
-export type WorkspaceTab = "terminal" | "moneyflow" | "backtest" | "journal";
+export type WorkspaceTab = "terminal" | "moneyflow" | "backtest" | "funnel" | "journal";
 
 export interface BacktestConfig {
   equities_only: boolean;
@@ -369,4 +369,64 @@ export interface MoneyFlowSnapshot {
   outflows: MoneyFlowStock[];
   all_stocks: MoneyFlowStock[];
   updated_ts: number;
+}
+export interface FunnelStock {
+  symbol: string;
+  short: string;
+  sector: string;
+  direction: "BULLISH" | "BEARISH";
+  ltp: number;
+  change_pct: number;
+  change_abs: number;
+  conv: number;
+  rvol: number;
+  adx: number;
+  chop: number;
+  vwap: number;
+  above_vwap: boolean;
+  last_vol: number;
+  buildup: string;
+  curve: number[];
+  closes: number[];
+  ob_low: number;
+  ob_high: number;
+  ob_status: string;
+  has_mtf: boolean;
+  sl: number;
+  t1: number;
+  t2: number;
+  support_1?: number;
+  support_2?: number;
+  resistance_1?: number;
+  resistance_2?: number;
+  rr: number;
+  rank: number;
+  side_total: number;
+  percentile: number;
+  rule: string;
+}
+
+export interface FunnelSparkline {
+  symbol: string;
+  short: string;
+  direction: "BULLISH" | "BEARISH";
+  conv: number;
+  change_pct: number;
+  curve: number[];
+}
+
+export interface FunnelBreadth {
+  total: number;
+  bullish: number;
+  bearish: number;
+  filtered: number;
+}
+
+export interface FunnelData {
+  breadth: FunnelBreadth;
+  sparklines: FunnelSparkline[];
+  bullish_pyramid: FunnelStock[][];
+  bearish_pyramid: FunnelStock[][];
+  top_bullish: FunnelStock[];
+  top_bearish: FunnelStock[];
 }
