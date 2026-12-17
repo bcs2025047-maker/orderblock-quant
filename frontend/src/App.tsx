@@ -3,6 +3,7 @@ import { BacktestLab } from "./components/BacktestLab";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { JournalWorkspace } from "./components/JournalWorkspace";
 import { MoneyFlowWorkspace } from "./components/MoneyFlowWorkspace";
+import { OrderBlockFunnelWorkspace } from "./components/OrderBlockFunnelWorkspace";
 import { QuantChart } from "./components/QuantChart";
 import { ScannerPanel } from "./components/ScannerPanel";
 import { TopBar } from "./components/TopBar";
@@ -136,7 +137,7 @@ export default function App() {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const handleSelectFromMoneyFlow = useCallback((symbol: string) => {
+  const handleSelectSymbolAndOpenChart = useCallback((symbol: string) => {
     setSelectedSymbol(symbol);
     setActiveTab("terminal");
   }, []);
@@ -185,8 +186,14 @@ export default function App() {
             onLogSetup={handleLogSetup}
           />
         </main>
+      ) : activeTab === "funnel" ? (
+        <OrderBlockFunnelWorkspace
+          onSelectSymbol={handleSelectSymbolAndOpenChart}
+        />
       ) : activeTab === "moneyflow" ? (
-        <MoneyFlowWorkspace onSelectSymbol={handleSelectFromMoneyFlow} />
+        <MoneyFlowWorkspace
+          onSelectSymbol={handleSelectSymbolAndOpenChart}
+        />
       ) : activeTab === "backtest" ? (
         <BacktestLab />
       ) : (
