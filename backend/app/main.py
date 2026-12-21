@@ -1,9 +1,11 @@
 import asyncio
+from collections.abc import Generator
 from contextlib import asynccontextmanager
 import gc
+import json
 import os
-from app.engine.funnel import funnel_analyzer
 from typing import Literal
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.backtest.simulator import BacktestConfig, run_walk_forward_backtest
 from app.data.parquet_cache import restore_parquet_snapshot, save_parquet_snapshot
 from app.data.sync_service import is_nse_market_hours, run_incremental_sync, sync_state
+from app.engine.funnel import funnel_analyzer
 from app.engine.moneyflow import moneyflow_analyzer
 from app.feeds.fyers_auth import exchange_auth_code, get_auth_url, is_token_valid_today
 from app.journal import service as journal_service
@@ -24,7 +27,7 @@ manager = StreamManager()
 _sync_task: asyncio.Task | None = None
 
 
-def get_db():
+def get_db() -> Generator[Session, None, None]:
     db = SessionLocal()
     try:
         yield db
@@ -37,9 +40,11 @@ async def _run_sync_background(days: int) -> None:
         await asyncio.to_thread(
             run_incremental_sync, list(manager.symbols), max(1, min(days, 85))
         )
-        await asyncio.to_thread(manager.engine.warmup_from_parquet)
+        gc.collect()
         saved = await asyncio.to_thread(save_parquet_snapshot)
         print(f"[SYNC CACHE] {saved}")
+        gc.collect()
+        await asyncio.to_thread(manager.engine.warmup_from_parquet)
     except Exception as exc:
         sync_state["last_error"] = str(exc)
         print(f"[SYNC ERROR] {exc}")
@@ -48,7 +53,7 @@ async def _run_sync_background(days: int) -> None:
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(_app: FastAPI):
     init_db()
     try:
         res = await asyncio.to_thread(restore_parquet_snapshot)
@@ -57,11 +62,10 @@ async def lifespan(app: FastAPI):
         print(f"[STARTUP CACHE WARN] {exc}")
 
     if is_nse_market_hours() and is_token_valid_today():
-        default_mode = "live"
+        default_mode: Literal["replay", "live"] = "live"
     else:
-        default_mode = os.getenv("DEFAULT_FEED_MODE", "replay")
-        if default_mode not in ("replay", "live"):
-            default_mode = "replay"
+        env_mode = os.getenv("DEFAULT_FEED_MODE", "replay")
+        default_mode = "live" if env_mode == "live" else "replay"
 
     try:
         await manager.start(mode=default_mode, speed=30.0)
@@ -170,7 +174,7 @@ async def auth_status() -> dict:
 
 
 @app.get("/api/auth/callback")
-async def auth_callback(auth_code: str | None = None, s: str | None = None):
+async def auth_callback(auth_code: str | None = None) -> RedirectResponse:
     if not auth_code:
         return RedirectResponse(url=f"{FRONTEND_URL}/?auth=missing_code")
     try:
@@ -179,7 +183,9 @@ async def auth_callback(auth_code: str | None = None, s: str | None = None):
             await manager.start(mode="live")
         return RedirectResponse(url=f"{FRONTEND_URL}/?auth=ok")
     except Exception as exc:
-        return RedirectResponse(url=f"{FRONTEND_URL}/?auth=error&msg={exc}")
+        return RedirectResponse(
+            url=f"{FRONTEND_URL}/?auth=error&msg={quote(str(exc))}"
+        )
 
 
 @app.post("/api/data/sync")
@@ -221,14 +227,14 @@ async def get_moneyflow() -> dict:
         "meta": manager.get_state_summary(),
         "data": await asyncio.to_thread(moneyflow_analyzer.compute, manager.engine),
     }
+
+
 @app.get("/api/funnel")
 async def get_funnel() -> dict:
     return {
         "meta": manager.get_state_summary(),
         "data": await asyncio.to_thread(funnel_analyzer.compute, manager.engine),
     }
-
-
 
 
 @app.get("/api/chart/{symbol:path}")
@@ -345,7 +351,7 @@ async def ws_chart(websocket: WebSocket, symbol: str) -> None:
     await websocket.accept()
     manager.register_chart(symbol, websocket)
     try:
-        snap = manager.engine.get_symbol_snapshot(symbol)
+        snap = manager.engine.get_symbol_snapshot(symbol, max_bars=120)
         if snap is not None:
             await websocket.send_json(
                 {
@@ -365,35 +371,43 @@ async def ws_chart(websocket: WebSocket, symbol: str) -> None:
 @app.websocket("/ws/moneyflow")
 async def ws_moneyflow(websocket: WebSocket) -> None:
     await websocket.accept()
+    last_data: str | None = None
     try:
         while True:
             data = await asyncio.to_thread(moneyflow_analyzer.compute, manager.engine)
-            await websocket.send_json(
-                {
-                    "type": "moneyflow",
-                    "meta": manager.get_state_summary(),
-                    "data": data,
-                }
-            )
-            await asyncio.sleep(2.0)
+            data_key = json.dumps(data, separators=(",", ":"))
+            if data_key != last_data:
+                last_data = data_key
+                meta_json = json.dumps(
+                    manager.get_state_summary(), separators=(",", ":")
+                )
+                await websocket.send_text(
+                    f'{{"type":"moneyflow","meta":{meta_json},"data":{data_key}}}'
+                )
+            await asyncio.sleep(5.0)
     except WebSocketDisconnect:
         return
     except Exception:
         return
+
+
 @app.websocket("/ws/funnel")
 async def ws_funnel(websocket: WebSocket) -> None:
     await websocket.accept()
+    last_data: str | None = None
     try:
         while True:
             data = await asyncio.to_thread(funnel_analyzer.compute, manager.engine)
-            await websocket.send_json(
-                {
-                    "type": "funnel",
-                    "meta": manager.get_state_summary(),
-                    "data": data,
-                }
-            )
-            await asyncio.sleep(2.5)
+            data_key = json.dumps(data, separators=(",", ":"))
+            if data_key != last_data:
+                last_data = data_key
+                meta_json = json.dumps(
+                    manager.get_state_summary(), separators=(",", ":")
+                )
+                await websocket.send_text(
+                    f'{{"type":"funnel","meta":{meta_json},"data":{data_key}}}'
+                )
+            await asyncio.sleep(5.0)
     except WebSocketDisconnect:
         return
     except Exception:

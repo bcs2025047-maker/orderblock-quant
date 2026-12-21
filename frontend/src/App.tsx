@@ -86,6 +86,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (activeTab !== "terminal") return;
+
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
     let unmounted = false;
@@ -117,7 +119,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [selectedSymbol]);
+  }, [selectedSymbol, activeTab]);
 
   const handleSwitchMode = async (mode: FeedMode) => {
     setSwitching(true);

@@ -29,7 +29,7 @@ class StreamManager:
         self.symbols: list[str] = self._discover_symbols()
         self.engine: QuantEngine = QuantEngine(self.symbols)
         self._broadcast_interval: float = max(
-    0.25, float(os.getenv("BROADCAST_INTERVAL", "0.25"))
+    0.5, float(os.getenv("BROADCAST_INTERVAL", "1.5"))
 )
         self.mode: FeedMode = "replay"
         self.session_date: str | None = None
@@ -162,39 +162,46 @@ class StreamManager:
             return
 
     async def _broadcast_loop(self) -> None:
-        """Push leaderboard + active chart snapshots at 4 Hz (250 ms)."""
+        """Push compact leaderboard + active chart snapshots only when data changes."""
+        last_scanner_data: str | None = None
+        last_chart_data: dict[str, str] = {}
         try:
             while True:
                 await asyncio.sleep(self._broadcast_interval)
 
                 if self._scanner_clients:
-                    payload = json.dumps(
-                        {
-                            "type": "leaderboard",
-                            "meta": self.get_state_summary(),
-                            "data": self.engine.get_leaderboard(),
-                        }
-                    )
-                    await self._fanout(self._scanner_clients, payload)
+                    data = self.engine.get_leaderboard()
+                    data_key = json.dumps(data, separators=(",", ":"))
+                    if data_key != last_scanner_data:
+                        last_scanner_data = data_key
+                        meta_json = json.dumps(
+                            self.get_state_summary(), separators=(",", ":")
+                        )
+                        payload = f'{{"type":"leaderboard","meta":{meta_json},"data":{data_key}}}'
+                        await self._fanout(self._scanner_clients, payload)
 
                 if self._chart_clients:
+                    active_syms = set(self._chart_clients.keys())
+                    for stale in list(last_chart_data.keys()):
+                        if stale not in active_syms:
+                            last_chart_data.pop(stale, None)
+
                     for symbol, clients in list(self._chart_clients.items()):
                         if not clients:
                             continue
-                        snap = self.engine.get_symbol_snapshot(symbol)
+                        snap = self.engine.get_symbol_snapshot(symbol, max_bars=120)
                         if snap is None:
                             continue
-                        payload = json.dumps(
-                            {
-                                "type": "chart_snapshot",
-                                "meta": self.get_state_summary(),
-                                "data": snap,
-                            }
-                        )
-                        await self._fanout(clients, payload)
+                        data_key = json.dumps(snap, separators=(",", ":"))
+                        if data_key != last_chart_data.get(symbol):
+                            last_chart_data[symbol] = data_key
+                            meta_json = json.dumps(
+                                self.get_state_summary(), separators=(",", ":")
+                            )
+                            payload = f'{{"type":"chart_snapshot","meta":{meta_json},"data":{data_key}}}'
+                            await self._fanout(clients, payload)
         except asyncio.CancelledError:
             return
-
     async def _fanout(self, clients: set[WebSocket], text_payload: str) -> None:
         dead: list[WebSocket] = []
         for ws in list(clients):
