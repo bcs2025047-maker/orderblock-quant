@@ -46,15 +46,32 @@ export function TopBar({
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [syncing, setSyncing] = useState(false);
 
-  useEffect(() => {
-    const poll = () => {
-      fetchAuthStatus().then(setAuth).catch(() => {});
-    };
-    poll();
-    const id = window.setInterval(poll, 8000);
-    return () => window.clearInterval(id);
-  }, []);
+  const isBackendSyncing = Boolean(auth?.sync?.running);
 
+  useEffect(() => {
+    let active = true;
+    const poll = () => {
+      if (document.hidden) return;
+      fetchAuthStatus()
+        .then((res) => {
+          if (active) setAuth(res);
+        })
+        .catch(() => {});
+    };
+
+    poll();
+    const id = window.setInterval(poll, isBackendSyncing ? 10000 : 60000);
+    const onVisibility = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      active = false;
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [isBackendSyncing]);
   const handleConnectFyers = () => {
     if (auth?.login_url) {
       window.location.href = auth.login_url;

@@ -768,6 +768,7 @@ export function OrderBlockFunnelWorkspace({
     let alive = true;
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
+    let retryDelay = 2000;
 
     fetchFunnel()
       .then((res) => {
@@ -783,11 +784,12 @@ export function OrderBlockFunnelWorkspace({
       });
 
     const connect = () => {
-      if (!alive) return;
+      if (!alive || document.hidden) return;
       try {
         ws = new WebSocket(getFunnelWsUrl());
         ws.onopen = () => {
           if (alive) {
+            retryDelay = 2000;
             setConnected(true);
             setError(null);
           }
@@ -806,20 +808,34 @@ export function OrderBlockFunnelWorkspace({
         ws.onclose = () => {
           if (!alive) return;
           setConnected(false);
-          reconnectTimer = window.setTimeout(connect, 3000);
+          if (!document.hidden) {
+            reconnectTimer = window.setTimeout(connect, retryDelay);
+            retryDelay = Math.min(retryDelay * 2, 30000);
+          }
         };
-        ws.onerror = () => {
-          ws?.close();
-        };
+        ws.onerror = () => ws?.close();
       } catch {
-        reconnectTimer = window.setTimeout(connect, 3000);
+        reconnectTimer = window.setTimeout(connect, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, 30000);
       }
     };
 
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+        ws?.close();
+      } else {
+        retryDelay = 2000;
+        connect();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
     connect();
 
     return () => {
       alive = false;
+      document.removeEventListener("visibilitychange", onVisibility);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };

@@ -21,6 +21,9 @@ import type {
 export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal");
   const [journalDraft, setJournalDraft] = useState<JournalDraft | null>(null);
+  const [isTabVisible, setIsTabVisible] = useState<boolean>(
+    () => typeof document === "undefined" || !document.hidden
+  );
 
   const [meta, setMeta] = useState<StreamMeta | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardData | null>(null);
@@ -43,20 +46,43 @@ export default function App() {
   });
 
   useEffect(() => {
-    fetchSessions().then((list) => {
-      setSessions(list);
-      if (list.length > 0) setSelectedSession(list[0]);
-    });
+    const onVisibility = () => setIsTabVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
 
   useEffect(() => {
+    fetchSessions()
+      .then((list) => {
+        setSessions(list);
+        if (list.length > 0) setSelectedSession(list[0]);
+      })
+      .catch(() => {});
+  }, []);
+
+  const needsScannerStream =
+    isTabVisible &&
+    (activeTab === "terminal" ||
+      activeTab === "funnel" ||
+      activeTab === "moneyflow");
+
+  useEffect(() => {
+    if (!needsScannerStream) {
+      setWsConnected(false);
+      return;
+    }
+
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
     let unmounted = false;
+    let retryDelay = 2000;
 
     const connect = () => {
       ws = new WebSocket(`${WS_BASE}/ws/scanner`);
-      ws.onopen = () => setWsConnected(true);
+      ws.onopen = () => {
+        retryDelay = 2000;
+        setWsConnected(true);
+      };
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
@@ -71,7 +97,8 @@ export default function App() {
       ws.onclose = () => {
         setWsConnected(false);
         if (!unmounted) {
-          reconnectTimer = window.setTimeout(connect, 1500);
+          reconnectTimer = window.setTimeout(connect, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 30000);
         }
       };
       ws.onerror = () => ws?.close();
@@ -83,18 +110,22 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, []);
+  }, [needsScannerStream]);
 
   useEffect(() => {
-    if (activeTab !== "terminal") return;
+    if (!isTabVisible || activeTab !== "terminal") return;
 
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
     let unmounted = false;
+    let retryDelay = 2000;
 
     const connect = () => {
       const encoded = encodeURIComponent(selectedSymbol);
       ws = new WebSocket(`${WS_BASE}/ws/chart/${encoded}`);
+      ws.onopen = () => {
+        retryDelay = 2000;
+      };
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
@@ -107,7 +138,8 @@ export default function App() {
       };
       ws.onclose = () => {
         if (!unmounted) {
-          reconnectTimer = window.setTimeout(connect, 1500);
+          reconnectTimer = window.setTimeout(connect, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, 30000);
         }
       };
       ws.onerror = () => ws?.close();
@@ -119,7 +151,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [selectedSymbol, activeTab]);
+  }, [selectedSymbol, activeTab, isTabVisible]);
 
   const handleSwitchMode = async (mode: FeedMode) => {
     setSwitching(true);

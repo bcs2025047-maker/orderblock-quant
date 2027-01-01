@@ -6,6 +6,8 @@ import json
 import os
 from typing import Literal
 from urllib.parse import quote
+import json
+from fastapi.middleware.gzip import GZipMiddleware
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -95,7 +97,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 class ModeSwitchRequest(BaseModel):
     mode: Literal["replay", "live"]
@@ -353,12 +355,15 @@ async def ws_chart(websocket: WebSocket, symbol: str) -> None:
     try:
         snap = manager.engine.get_symbol_snapshot(symbol, max_bars=120)
         if snap is not None:
-            await websocket.send_json(
-                {
-                    "type": "chart_snapshot",
-                    "meta": manager.get_state_summary(),
-                    "data": snap,
-                }
+            await websocket.send_text(
+                json.dumps(
+                    {
+                        "type": "chart_snapshot",
+                        "meta": manager.get_state_summary(),
+                        "data": snap,
+                    },
+                    separators=(",", ":"),
+                )
             )
         while True:
             await websocket.receive_text()

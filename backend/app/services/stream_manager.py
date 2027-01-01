@@ -29,7 +29,7 @@ class StreamManager:
         self.symbols: list[str] = self._discover_symbols()
         self.engine: QuantEngine = QuantEngine(self.symbols)
         self._broadcast_interval: float = max(
-    0.5, float(os.getenv("BROADCAST_INTERVAL", "1.5"))
+    0.5, float(os.getenv("BROADCAST_INTERVAL", "2.0"))
 )
         self.mode: FeedMode = "replay"
         self.session_date: str | None = None
@@ -177,8 +177,12 @@ class StreamManager:
                         meta_json = json.dumps(
                             self.get_state_summary(), separators=(",", ":")
                         )
-                        payload = f'{{"type":"leaderboard","meta":{meta_json},"data":{data_key}}}'
+                        payload = (
+                            f'{{"type":"leaderboard","meta":{meta_json},"data":{data_key}}}'
+                        )
                         await self._fanout(self._scanner_clients, payload)
+                else:
+                    last_scanner_data = None
 
                 if self._chart_clients:
                     active_syms = set(self._chart_clients.keys())
@@ -198,8 +202,12 @@ class StreamManager:
                             meta_json = json.dumps(
                                 self.get_state_summary(), separators=(",", ":")
                             )
-                            payload = f'{{"type":"chart_snapshot","meta":{meta_json},"data":{data_key}}}'
+                            payload = (
+                                f'{{"type":"chart_snapshot","meta":{meta_json},"data":{data_key}}}'
+                            )
                             await self._fanout(clients, payload)
+                else:
+                    last_chart_data.clear()
         except asyncio.CancelledError:
             return
     async def _fanout(self, clients: set[WebSocket], text_payload: str) -> None:
